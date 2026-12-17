@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>카피온 통합 포털 | 카운터·자료실·ERP·원격지원</title>
+<meta name="description" content="카피온 내부 관리용 통합 포털. 월 검침 카운터, 자료실, ERP, 원격지원 안내를 한 화면에서.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#12306B">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ 통합 로그인 게이트 ============ -->
+<div class="gate" id="gate">
+  <main class="gate-card" aria-labelledby="gateTitle">
+    <div class="gate-mark" aria-hidden="true">
+      <img src="assets/img/copyon-symbol2-trim.png" alt="">
+    </div>
+    <p class="gate-eyebrow">COPYON · INTERNAL</p>
+    <h1 id="gateTitle">카피온 통합 포털</h1>
+    <p class="gate-sub">비밀번호를 한 번 넣으면<br>카운터·자료실·ERP·원격지원이 함께 열립니다.</p>
+
+    <form class="gate-form" id="gateForm" novalidate>
+      <div class="gate-field" id="gateField">
+        <svg class="gate-lock" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3"/><rect x="4.5" y="10" width="15" height="10.5" rx="3"/><circle cx="12" cy="15.4" r="1.6"/></svg>
+        <label class="sr-only" for="gatePw">비밀번호</label>
+        <input id="gatePw" name="password" type="password" autocomplete="current-password" placeholder="비밀번호" aria-describedby="gateErr">
+        <button type="button" class="pw-toggle" id="pwToggle" aria-label="비밀번호 보기" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3.1"/></svg>
+        </button>
+      </div>
+      <p class="gate-err" id="gateErr" role="alert" aria-live="polite"></p>
+      <button type="submit" class="gate-btn">통합 로그인</button>
+    </form>
+
+    <div class="gate-status" aria-label="연결 상태">
+      <div class="gate-chip"><span class="gi" aria-hidden="true">📊</span>카운터<b class="gs">대기</b></div>
+      <div class="gate-chip"><span class="gi" aria-hidden="true">📁</span>자료실<b class="gs">대기</b></div>
+      <div class="gate-chip"><span class="gi" aria-hidden="true">📋</span>ERP<b class="gs">대기</b></div>
+      <div class="gate-chip"><span class="gi" aria-hidden="true">🖥️</span>원격지원<b class="gs">대기</b></div>
+    </div>
+
+    <p class="gate-foot">비밀번호 원문은 저장하지 않습니다 · 카피온 내부 관리 전용</p>
+    <p class="gate-ver">v2 · Cloudflare Workers · D1 · R2</p>
+  </main>
+</div>
+
+<!-- ============ 포털 ============ -->
+<div class="app" id="app" hidden>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#" id="brandHome" aria-label="카피온 통합 포털 홈">
+        <img src="assets/img/copyon-logo.png" alt="copyOn 카피온">
+        <span class="brand-tag">통합 포털</span>
+      </a>
+      <div class="topbar-right">
+        <span class="today" id="todayLabel">2026. 12. 17 (목)</span>
+        <span class="env-pill" title="Cloudflare Workers + D1 + R2 실서버 연결">실서버 연결 · D1·R2 저장</span>
+        <span class="who"><b>김정민</b><span>관리자</span></span>
+        <button type="button" class="logout" id="logoutBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3.2A1.8 1.8 0 0 1 20 5.8v12.4A1.8 1.8 0 0 1 18.2 20H15"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h9"/></svg>
+          <span>로그아웃</span>
+        </button>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="포털 탭">
+      <button class="tab is-active" role="tab" id="tab-counter" aria-controls="panel-counter" aria-selected="true" tabindex="0" data-tab="counter">
+        <span class="ti" aria-hidden="true">📊</span><span class="tl">카운터</span><span class="tnum" id="tabNumCounter">22/30</span>
+      </button>
+      <button class="tab" role="tab" id="tab-archive" aria-controls="panel-archive" aria-selected="false" tabindex="-1" data-tab="archive">
+        <span class="ti" aria-hidden="true">📁</span><span class="tl">자료실</span><span class="tnum" id="tabNumArchive">12</span>
+      </button>
+      <button class="tab" role="tab" id="tab-erp" aria-controls="panel-erp" aria-selected="false" tabindex="-1" data-tab="erp">
+        <span class="ti" aria-hidden="true">📋</span><span class="tl">ERP</span><span class="tnew">2단계</span>
+      </button>
+      <button class="tab" role="tab" id="tab-remote" aria-controls="panel-remote" aria-selected="false" tabindex="-1" data-tab="remote">
+        <span class="ti" aria-hidden="true">🖥️</span><span class="tl">원격지원</span>
+      </button>
+    </nav>
+  </header>
+
+  <main class="page">
+
+    <!-- ===== 카운터 ===== -->
+    <section class="panel" id="panel-counter" role="tabpanel" aria-labelledby="tab-counter" tabindex="0">
+      <div class="panel-head">
+        <div class="panel-head-text">
+          <h2>월 검침 카운터</h2>
+          <p class="panel-sub">전월 카운터에 이번 달 카운터를 넣으면 사용매수·초과요금·청구합계가 바로 계산됩니다. 초과 단가는 흑백 10원 · 컬러 100원 / 장 (VAT 별도).</p>
+        </div>
+        <div class="month-picker">
+          <label for="monthSelect">검침 월</label>
+          <div class="month-select-wrap">
+            <select id="monthSelect"></select>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+          </div>
+          <span class="month-state" id="monthState">진행 중</span>
+          <span class="save-state" id="saveState" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <div class="kpis" id="kpis"></div>
+
+      <div class="alerts" id="alerts" aria-label="이번 달 확인할 일"></div>
+
+      <div class="sheet">
+        <div class="sheet-toolbar">
+          <div class="toolbar-top">
+            <div class="search" role="search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.6"/><path d="m16 16 4.2 4.2"/></svg>
+              <label class="sr-only" for="counterSearch">거래처 검색</label>
+              <input id="counterSearch" type="search" placeholder="거래처명 · 지역 검색">
+            </div>
+            <div class="toolbar-btns">
+              <button type="button" class="btn btn-primary" id="addClientBtn">+ 거래처 추가</button>
+              <button type="button" class="btn btn-ghost" id="csvBtn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M3.5 15h17M9.5 4.5v15"/></svg>
+                <span class="btn-long">구글 시트(CSV) 가져오기</span><span class="btn-short">CSV 가져오기</span>
+              </button>
+              <button type="button" class="btn btn-ghost btn-icon" id="exportBtn" title="현재 목록을 CSV로 내려받기" aria-label="CSV 내보내기">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 19.5h14"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="filter-rows">
+            <div class="chip-group" id="statusFilters" role="group" aria-label="상태 필터"></div>
+            <span class="chip-divider" aria-hidden="true"></span>
+            <div class="chip-group" id="modelFilters" role="group" aria-label="기종 필터"></div>
+          </div>
+        </div>
+
+        <div class="table-wrap" id="counterTableWrap" tabindex="0" aria-label="검침 표 (옆으로 넘겨 전체 열 보기)">
+          <table class="sheet-table">
+            <thead>
+              <tr>
+                <th scope="col">거래처</th>
+                <th scope="col">기종</th>
+                <th scope="col" class="num">기본료</th>
+                <th scope="col" class="num">기본매수<span>흑 / 컬러</span></th>
+                <th scope="col" class="num">전월 카운터<span>흑 / 컬러</span></th>
+                <th scope="col" class="num cur-col">당월 카운터<span>흑 / 컬러</span></th>
+                <th scope="col" class="num">사용매수<span>흑 / 컬러</span></th>
+                <th scope="col" class="num">초과요금</th>
+                <th scope="col" class="num">청구합계<span>VAT 별도</span></th>
+                <th scope="col" class="num">상태</th>
+              </tr>
+            </thead>
+            <tbody id="counterBody"></tbody>
+          </table>
+          <p class="table-empty" id="tableEmpty" hidden>조건에 맞는 거래처가 없습니다. 필터를 풀어 보세요.</p>
+        </div>
+
+        <div class="counter-cards" id="counterCards"></div>
+        <p class="table-empty" id="cardsEmpty" hidden>조건에 맞는 거래처가 없습니다. 필터를 풀어 보세요.</p>
+
+        <div class="table-foot">
+          <p class="table-count" id="tableCount"></p>
+          <div class="pager" id="pager" role="group" aria-label="페이지 이동"></div>
+        </div>
+      </div>
+
+      <p class="sheet-note"><b>예시 데이터</b> 30곳이 처음 들어 있습니다 — 실제 거래처 정보로 바꾸려면 거래처를 눌러 <b>수정·삭제</b>하거나 CSV 가져오기를 쓰세요. 입력한 카운터는 서버(D1)에 자동 저장됩니다.</p>
+    </section>
+
+    <!-- ===== 자료실 ===== -->
+    <section class="panel" id="panel-archive" role="tabpanel" aria-labelledby="tab-archive" tabindex="0" hidden>
+      <div class="panel-head">
+        <div class="panel-head-text">
+          <h2>자료실</h2>
+          <p class="panel-sub">드라이버·매뉴얼·계약 양식·점검표를 한곳에 모았습니다. <b>링크 복사</b>로 고객이나 기사에게 바로 보낼 수 있습니다.</p>
+        </div>
+        <button type="button" class="btn btn-primary" id="addDocBtn">+ 자료 등록</button>
+      </div>
+
+      <div class="usage-card" id="usageCard" aria-live="polite">
+        <div class="usage-head">
+          <span class="usage-title">R2 저장소 사용량</span>
+          <b class="usage-label" id="usageLabel">0.0 MB / 9.0 GB · 무료 한도 내 안전</b>
+        </div>
+        <div class="usage-bar"><i id="usageFill"></i></div>
+        <p class="usage-sub" id="usageSub">파일 0개 · Cloudflare R2 무료 10GB 중 9GB에서 자동 차단</p>
+      </div>
+
+      <div class="archive-bar">
+        <div class="chip-group" id="docCats" role="tablist" aria-label="자료 분류"></div>
+        <div class="search" role="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.6"/><path d="m16 16 4.2 4.2"/></svg>
+          <label class="sr-only" for="docSearch">자료 검색</label>
+          <input id="docSearch" type="search" placeholder="자료명 · 기종 검색">
+        </div>
+      </div>
+
+      <div class="doc-grid" id="docGrid"></div>
+      <p class="table-empty" id="docEmpty" hidden>해당 분류에 자료가 없습니다.</p>
+
+      <p class="sheet-note">자료는 <b>Cloudflare R2 저장소</b>에 보관됩니다. 파일당 최대 100MB, 전체 사용량이 9GB(무료 10GB의 90%)를 넘으면 업로드가 자동 차단됩니다. <b>링크 복사</b>는 기사·고객에게 바로 붙여넣을 수 있는 다운로드 주소를 만듭니다.</p>
+    </section>
+
+    <!-- ===== ERP ===== -->
+    <section class="panel" id="panel-erp" role="tabpanel" aria-labelledby="tab-erp" tabindex="0" hidden>
+      <div class="panel-head">
+        <div class="panel-head-text">
+          <h2>ERP</h2>
+          <p class="panel-sub">카운터·거래처·운영 기록은 D1에 저장됩니다. 자동 검침·세금계산서 발행·입금 대조는 2단계에서 연결합니다.</p>
+        </div>
+        <span class="stage-badge">1단계 · D1 저장</span>
+      </div>
+
+      <div class="stage-note">
+        <b>2단계 연동 예정</b>
+        <span>사무실 PC 수집기(SNMP) 또는 캐논 e-Maintenance로 카운터를 자동 수집하고, 세금계산서 발행·입금 대조까지 붙입니다. 지금은 <b>월 손익과 운영 기록(점검·토너·AS)을 서버에 저장</b>해 확인하는 단계입니다.</span>
+      </div>
+
+      <div class="erp-grid">
+        <article class="erp-card" id="erpStock">
+          <header class="erp-card-head">
+            <h3>소모품 재고</h3>
+            <span class="erp-tag">NPG-71 · 드럼 · WT-202</span>
+          </header>
+          <div class="stock-list" id="stockList"></div>
+          <footer class="erp-card-foot">
+            <span>사무실 재고 기준 · 기사 차량 재고는 별도</span>
+            <button type="button" class="text-btn" data-toast="발주 목록을 정리했습니다 (시안)">발주 목록 보기</button>
+          </footer>
+        </article>
+
+        <article class="erp-card" id="erpInvoice">
+          <header class="erp-card-head">
+            <h3>거래명세서 · 세금계산서</h3>
+            <span class="erp-tag">2026년 12월</span>
+          </header>
+          <div class="invoice-total">
+            <b id="invoiceAmount">0원</b>
+            <span>이번 달 청구 예정 (VAT 별도)</span>
+          </div>
+          <div class="invoice-bars" id="invoiceBars"></div>
+          <ul class="invoice-legend">
+            <li><i class="dot dot-ok"></i>발행 완료 <b id="invDone">17</b></li>
+            <li><i class="dot dot-wait"></i>발행 예정 <b id="invWait">5</b></li>
+            <li><i class="dot dot-miss"></i>검침 후 발행 <b id="invMiss">8</b></li>
+          </ul>
+          <footer class="erp-card-foot">
+            <span>홈택스 일괄양식(59컬럼) 내려받기는 2단계</span>
+            <button type="button" class="text-btn" data-toast="세금계산서 일괄양식은 2단계에서 연결됩니다">양식 미리보기</button>
+          </footer>
+        </article>
+      </div>
+
+      <article class="erp-card erp-pnl">
+        <header class="erp-card-head">
+          <h3>거래처별 월 손익</h3>
+          <span class="erp-tag">임대료 − (소모품 원가 + 방문·유지비)</span>
+        </header>
+        <div class="pnl-summary" id="pnlSummary"></div>
+        <div class="table-wrap">
+          <table class="pnl-table">
+            <thead>
+              <tr>
+                <th scope="col">거래처</th>
+                <th scope="col" class="num pnl-income">임대 수입</th>
+                <th scope="col" class="num pnl-supply">소모품 원가</th>
+                <th scope="col" class="num pnl-service">방문·유지비</th>
+                <th scope="col" class="num">월 손익</th>
+                <th scope="col">마진</th>
+              </tr>
+            </thead>
+            <tbody id="pnlBody"></tbody>
+          </table>
+        </div>
+        <footer class="erp-card-foot">
+          <span id="pnlNote"></span>
+          <button type="button" class="text-btn" data-toast="손익 기준 설정은 2단계에서 저장됩니다">원가 기준 보기</button>
+        </footer>
+      </article>
+
+      <article class="erp-card erp-logs" id="erpLogs">
+        <header class="erp-card-head">
+          <h3>운영 기록 (점검 · 토너 · AS · 계약 · 메모)</h3>
+          <span class="erp-tag">거래처별 기록 — D1에 저장</span>
+        </header>
+        <form class="log-form" id="logForm" novalidate>
+          <div class="field">
+            <label for="logClient">거래처</label>
+            <div class="select-wrap">
+              <select id="logClient"></select>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </div>
+          </div>
+          <div class="field">
+            <label for="logKind">구분</label>
+            <div class="select-wrap">
+              <select id="logKind">
+                <option value="점검">점검</option>
+                <option value="토너">토너</option>
+                <option value="AS">AS</option>
+                <option value="계약">계약</option>
+                <option value="메모">메모</option>
+              </select>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </div>
+          </div>
+          <div class="field field-summary">
+            <label for="logSummary">내용</label>
+            <input id="logSummary" type="text" placeholder="예: NPG-71 블랙 토너 교체 · 2층 총무팀 옆">
+          </div>
+          <div class="field field-cost">
+            <label for="logCost">비용(원)</label>
+            <input id="logCost" type="number" min="0" step="100" placeholder="0">
+          </div>
+          <button type="submit" class="btn btn-primary log-add" id="logAddBtn">기록 추가</button>
+        </form>
+        <p class="m-error" id="logErr" role="alert"></p>
+        <div class="log-list" id="logList"></div>
+      </article>
+
+      <p class="sheet-note">소모품 재고 수량은 <b>예시</b>입니다. 소모품 원가는 흑백·컬러 사용매수에 장당 단가를 곱해 추정했고, 유지비는 거래처별 방문·점검 기본 비용에 이번 달 운영 기록의 비용을 더했습니다. 카운터·거래처·메모·운영 기록은 D1에 저장되고, 자료실 파일은 R2에 저장됩니다.</p>
+    </section>
+
+    <!-- ===== 원격지원 ===== -->
+    <section class="panel" id="panel-remote" role="tabpanel" aria-labelledby="tab-remote" tabindex="0" hidden>
+      <div class="panel-head">
+        <div class="panel-head-text">
+          <h2>원격지원</h2>
+          <p class="panel-sub">고객 화면을 보며 바로 확인합니다. 아래 안내 문구를 복사해 문자·카카오톡으로 보내면 1분 안에 연결됩니다.</p>
+        </div>
+      </div>
+
+      <div class="remote-grid">
+        <a class="remote-card" href="https://remotedesktop.google.com/support" target="_blank" rel="noopener">
+          <span class="rc-ico rc-chrome" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.6"/><path d="M12 3v5.2M20.2 16.5 15.7 14M3.8 16.5 8.3 14"/></svg>
+          </span>
+          <span class="rc-body"><b>크롬 원격 데스크톱</b><em>설치 없이 브라우저로 연결 · 가장 간단</em></span>
+          <span class="rc-go">열기 ↗</span>
+        </a>
+        <a class="remote-card" href="https://anydesk.com/ko/downloads" target="_blank" rel="noopener">
+          <span class="rc-ico rc-any" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h10"/><circle cx="19" cy="17.5" r="2.2"/></svg>
+          </span>
+          <span class="rc-body"><b>AnyDesk</b><em>9자리 주소로 연결 · 파일 전송 편함</em></span>
+          <span class="rc-go">열기 ↗</span>
+        </a>
+        <a class="remote-card" href="https://www.teamviewer.com/ko/download/" target="_blank" rel="noopener">
+          <span class="rc-ico rc-tv" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="12" rx="2.5"/><path d="M8.5 20.5h7"/><path d="m9.5 8.8 4.5 2.9-4.5 2.9"/></svg>
+          </span>
+          <span class="rc-body"><b>TeamViewer</b><em>QuickSupport 실행 후 ID·비밀번호</em></span>
+          <span class="rc-go">열기 ↗</span>
+        </a>
+      </div>
+
+      <article class="msg-card">
+        <header class="erp-card-head">
+          <h3>고객 안내 문자 원클릭 복사</h3>
+          <span class="erp-tag">프로그램을 고르면 문구가 바뀝니다</span>
+        </header>
+
+        <div class="msg-controls">
+          <div class="field">
+            <label for="remoteClient">거래처</label>
+            <div class="select-wrap">
+              <select id="remoteClient"></select>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </div>
+          </div>
+          <div class="field">
+            <label for="remoteCode">접속 주소 · 코드 <span>(선택)</span></label>
+            <input id="remoteCode" type="text" placeholder="예: 1 234 567 890 또는 AnyDesk 9자리">
+          </div>
+          <div class="field field-tools">
+            <label>프로그램</label>
+            <div class="chip-group" id="remoteTools" role="group" aria-label="원격 프로그램 선택"></div>
+          </div>
+        </div>
+
+        <pre class="msg-preview" id="remoteMsg" aria-live="polite"></pre>
+
+        <div class="msg-actions">
+          <button type="button" class="btn btn-primary" id="copyMsgBtn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.4"/><path d="M15 5.5V4.8A1.8 1.8 0 0 0 13.2 3H5.8A1.8 1.8 0 0 0 4 4.8v7.4A1.8 1.8 0 0 0 5.8 14h.7"/></svg>
+            안내 문자 복사
+          </button>
+          <button type="button" class="btn btn-ghost" id="smsBtn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5c0 4-3.8 7.2-8.5 7.2-1 0-2-.15-2.9-.42L4 20l1.3-3.6C4.2 15.1 3.5 13.4 3.5 11.5c0-4 3.8-7.2 8.5-7.2s8.5 3.2 8.5 7.2Z"/></svg>
+            문자 앱으로 보내기
+          </button>
+          <span class="msg-phone" id="remotePhone">010-6822-9088</span>
+          <span class="msg-hint">복사한 뒤 카카오톡·문자에 붙여넣으세요.</span>
+        </div>
+      </article>
+      <p class="sheet-note">원격지원은 고객이 <b>직접 프로그램을 실행하고 코드를 알려 준 경우</b>에만 연결합니다. 접속 코드는 지원이 끝나면 고객에게 닫아 달라고 안내하세요.</p>
+    </section>
+  </main>
+
+  <footer class="appfoot">
+    <span>카피온 COPYON · 광주광역시 광산구 앰코로 21</span>
+    <span>010-6822-9088 · copy-on@naver.com</span>
+    <span class="foot-ver">통합 포털 v2 · Cloudflare Workers + D1 + R2</span>
+  </footer>
+</div>
+
+<!-- ============ 거래처 상세 드로어 ============ -->
+<div class="drawer-scrim" id="drawerScrim" hidden></div>
+<aside class="drawer" id="drawer" hidden aria-labelledby="drawerTitle" aria-modal="true" role="dialog">
+  <div class="drawer-inner" id="drawerInner"></div>
+</aside>
+
+<!-- ============ 모달 ============ -->
+<div class="modal-wrap" id="modalWrap" hidden>
+  <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <header class="modal-head">
+      <h3 id="modalTitle">제목</h3>
+      <button type="button" class="modal-close" id="modalClose" aria-label="닫기">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div class="modal-body" id="modalBody"></div>
+    <footer class="modal-foot" id="modalFoot"></footer>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

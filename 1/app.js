@@ -1,0 +1,2072 @@
+/* =========================================================
+   카피온 통합 포털 (/1) — v2 (실서버 연결)
+   Cloudflare Workers + D1 + R2 · 바닐라 JS · 외부 라이브러리 없음
+   ========================================================= */
+(function () {
+  'use strict';
+
+  var API_BASE = 'https://copyon-portal-api.ahacyber.workers.dev';
+  var TOKEN_KEY = 'copyon_portal_token';
+  var token = '';
+  try { token = localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { token = ''; }
+
+  /* ---------------- 기본 상수 ---------------- */
+  var MODELS = {
+    'c5550i': { label: 'C5550i', full: 'iR ADV C5550i' },
+    'c5560i': { label: 'C5560i', full: 'iR ADV C5560i' },
+    'dx-c5750i': { label: 'DX C5750i', full: 'iR ADV DX C5750i' },
+    'dx-c5760i': { label: 'DX C5760i', full: 'iR ADV DX C5760i' }
+  };
+
+  /* 요금제: 포함 매수. 기본료는 기종×요금제 표(3년 약정·VAT 별도) */
+  var PLANS = {
+    basic: { name: '기본', bw: 3000, color: 300 },
+    popular: { name: '인기', bw: 5000, color: 500 },
+    biz: { name: '비즈니스', bw: 7000, color: 1000 }
+  };
+  var PRICING = {
+    'c5550i': { basic: 100000, popular: 120000, biz: 140000 },
+    'c5560i': { basic: 110000, popular: 130000, biz: 150000 },
+    'dx-c5750i': { basic: 110000, popular: 130000, biz: 150000 },
+    'dx-c5760i': { basic: 120000, popular: 140000, biz: 160000 }
+  };
+  var OVER_BW = 10;      /* 흑백 장당 10원 (기본값) */
+  var OVER_COLOR = 100;  /* 컬러 장당 100원 (기본값) */
+  var COST_BW = 6.4;     /* 소모품 원가 추정: 흑백 장당 */
+  var COST_COLOR = 52;   /* 소모품 원가 추정: 컬러 장당 */
+  var TODAY = new Date();
+
+  /* ---------------- 자료실 분류 ---------------- */
+  var DOC_CATS = {
+    all: { label: '전체' },
+    '드라이버': { label: '드라이버' },
+    '매뉴얼': { label: '매뉴얼' },
+    '양식': { label: '견적·계약 양식' },
+    '기타': { label: '점검표·기타' }
+  };
+  var CAT_ORDER = { '드라이버': 1, '매뉴얼': 2, '양식': 3, '기타': 4 };
+
+  var STOCK = [
+    { code: 'NPG-71 K', name: '토너 블랙', have: 6, need: 8, unit: '개' },
+    { code: 'NPG-71 C', name: '토너 시안', have: 3, need: 6, unit: '개' },
+    { code: 'NPG-71 M', name: '토너 마젠타', have: 2, need: 6, unit: '개' },
+    { code: 'NPG-71 Y', name: '토너 옐로', have: 4, need: 6, unit: '개' },
+    { code: 'NPG-71 Drum', name: '드럼 유닛', have: 1, need: 4, unit: '개' },
+    { code: 'WT-202', name: '폐토너통', have: 5, need: 6, unit: '개' }
+  ];
+
+  var REMOTE_TOOLS = {
+    chrome: {
+      name: '크롬 원격 데스크톱',
+      steps: ['크롬에서 remotedesktop.google.com/support 접속', "'원격 지원 받기'에서 '코드 생성' 누르기", '화면에 나온 12자리 코드를 문자로 회신']
+    },
+    anydesk: {
+      name: 'AnyDesk',
+      steps: ['anydesk.com/ko/downloads 에서 AnyDesk 설치', '실행 후 화면의 9자리 주소를 확인', '9자리 주소를 문자로 회신']
+    },
+    teamviewer: {
+      name: 'TeamViewer',
+      steps: ['teamviewer.com/ko/download/ 에서 QuickSupport 실행', 'ID와 비밀번호가 표시되면 그대로 확인', 'ID·비밀번호를 문자로 회신']
+    }
+  };
+
+  /* ---------------- 상태 ---------------- */
+  var state = {
+    tab: 'counter',
+    month: null,
+    status: 'all',
+    model: 'all',
+    q: '',
+    page: 1,
+    perPage: 8,
+    docCat: 'all',
+    docQ: '',
+    remoteTool: 'chrome',
+    remoteClientId: null,
+    drawerId: null,
+    logClientId: null,
+    clients: [],
+    clientsById: {},
+    counters: {},
+    months: [],
+    archive: [],
+    logs: [],
+    usage: null,
+    justAddedDocId: null
+  };
+
+  /* ---------------- 유틸 ---------------- */
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+  function num(n) {
+    if (n === null || n === undefined || isNaN(n)) return '–';
+    return Number(n).toLocaleString('ko-KR');
+  }
+  function won(n) { return num(n) + '원'; }
+  function esc(s) {
+    return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function kstMonth() {
+    var d = new Date();
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1);
+  }
+  function monthLabel(m) {
+    if (!m) return '';
+    var p = m.split('-');
+    return p[0] + '년 ' + Number(p[1]) + '월';
+  }
+  function monthClosed(m) { return !!m && m < kstMonth(); }
+  function prevMonth(m) {
+    var i = state.months.indexOf(m);
+    return i > 0 ? state.months[i - 1] : null;
+  }
+  function daysUntil(dateStr) {
+    var d = new Date(dateStr + 'T00:00:00');
+    if (isNaN(d.getTime())) return null;
+    var a = new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate());
+    return Math.round((d - a) / 86400000);
+  }
+  function daysLabel(n) {
+    if (n === null) return '';
+    if (n < 0) return '만료 ' + Math.abs(n) + '일 지남';
+    if (n === 0) return '오늘 만료';
+    return 'D-' + n;
+  }
+  function debounce(fn, ms) {
+    var t;
+    return function () {
+      var args = arguments, self = this;
+      clearTimeout(t);
+      t = setTimeout(function () { fn.apply(self, args); }, ms);
+    };
+  }
+  function fmtBytes(b) {
+    b = Number(b) || 0;
+    if (b < 1024) return b.toFixed(0) + ' B';
+    if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+    if (b < 1024 * 1024 * 1024) return (b / 1024 / 1024).toFixed(1) + ' MB';
+    return (b / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+  function mbLabel(b) { return (Number(b || 0) / 1024 / 1024).toFixed(1) + ' MB'; }
+  function toast(msg) {
+    var el = $('#toast');
+    el.textContent = msg;
+    el.hidden = false;
+    el.classList.add('is-on');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () {
+      el.classList.remove('is-on');
+      setTimeout(function () { el.hidden = true; }, 220);
+    }, 2600);
+  }
+  function flashSave(text) {
+    var el = $('#saveState');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.add('is-on');
+    clearTimeout(flashSave._t);
+    flashSave._t = setTimeout(function () { el.classList.remove('is-on'); }, 2200);
+  }
+  function copyText(text, okMsg) {
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); toast(okMsg || '복사했습니다.'); }
+      catch (e) { toast('복사가 막혔습니다. 문구를 직접 선택해 주세요.'); }
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        toast(okMsg || '복사했습니다.');
+      }).catch(fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  /* =========================================================
+     서버 통신
+     ========================================================= */
+  function handleUnauthorized() {
+    token = '';
+    try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+    try { closeModal(); } catch (e) { /* ignore */ }
+    try { closeDrawer(); } catch (e) { /* ignore */ }
+    showGate('로그인이 만료되었습니다. 다시 로그인해 주세요.');
+  }
+
+  function parseApiResponse(res, path) {
+    var ct = res.headers.get('content-type') || '';
+    var p = ct.indexOf('json') >= 0
+      ? res.json().catch(function () { return {}; })
+      : res.text().then(function (t) { return { ok: res.ok, raw: t }; });
+    return p.then(function (data) {
+      if (!res.ok || data.ok === false) {
+        if (res.status === 401 && path !== '/api/login') handleUnauthorized();
+        var err = new Error((data && data.error) || ('요청에 실패했습니다 (' + res.status + ')'));
+        err.status = res.status;
+        err.data = data;
+        throw err;
+      }
+      return data;
+    });
+  }
+
+  function api(method, path, opts) {
+    opts = opts || {};
+    var headers = {};
+    if (opts.headers) Object.keys(opts.headers).forEach(function (k) { headers[k] = opts.headers[k]; });
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+    var body;
+    if (opts.json !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(opts.json);
+    } else if (opts.body !== undefined) {
+      body = opts.body;
+    }
+    return fetch(API_BASE + path, { method: method, headers: headers, body: body })
+      .then(function (res) { return parseApiResponse(res, path); })
+      .catch(function (err) {
+        if (!err || !err.status) {
+          var e2 = new Error('서버에 연결할 수 없습니다. 네트워크를 확인해 주세요.');
+          e2.cause = err;
+          throw e2;
+        }
+        throw err;
+      });
+  }
+
+  function apiUpload(formData) {
+    var headers = {};
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+    return fetch(API_BASE + '/api/archive/upload', { method: 'POST', headers: headers, body: formData })
+      .then(function (res) { return parseApiResponse(res, '/api/archive/upload'); })
+      .catch(function (err) {
+        if (!err || !err.status) {
+          throw new Error('서버에 연결할 수 없습니다. 네트워크를 확인해 주세요.');
+        }
+        throw err;
+      });
+  }
+
+  function loadAll() {
+    return Promise.all([
+      api('GET', '/api/clients'),
+      api('GET', '/api/counters'),
+      api('GET', '/api/archive'),
+      api('GET', '/api/erp/logs'),
+      api('GET', '/api/usage')
+    ]).then(function (res) {
+      applyClients(res[0].clients || []);
+      applyCounters(res[1].counters || []);
+      state.archive = res[2].items || [];
+      state.logs = res[3].logs || [];
+      state.usage = res[4];
+      buildMonths();
+    });
+  }
+  function loadLogs() {
+    return api('GET', '/api/erp/logs').then(function (res) { state.logs = res.logs || []; });
+  }
+
+  /* ---------------- 데이터 매핑 ---------------- */
+  function mapClient(row) {
+    return {
+      id: row.id,
+      name: row.name,
+      contact: row.contact || '',
+      phone: row.phone || '',
+      region: row.area || '',
+      model: MODELS[row.model] ? row.model : 'c5560i',
+      serial: row.serial_no || '',
+      rent: Number(row.base_fee) || 0,
+      base_bw: Number(row.basic_bw) || 0,
+      base_color: Number(row.basic_color) || 0,
+      over_rate_bw: row.over_bw === null || row.over_bw === undefined ? OVER_BW : Number(row.over_bw),
+      over_rate_color: row.over_color === null || row.over_color === undefined ? OVER_COLOR : Number(row.over_color),
+      status: row.status || 'active',
+      memo: row.memo || '',
+      updated_at: row.updated_at || '',
+      plan: PLANS[row.plan] ? row.plan : 'basic',
+      installed: row.installed_at || '',
+      expiry: row.expires_at || '',
+      toner: { k: Number(row.toner_k) || 0, drum: Number(row.toner_drum) || 0, waste: Number(row.toner_waste) || 0 },
+      service: Number(row.service_cost) || 0,
+      start: { bw: Number(row.start_bw) || 0, color: Number(row.start_color) || 0 },
+      is_sample: Number(row.is_sample) === 1,
+      counterRows: {}
+    };
+  }
+
+  function applyClients(rows) {
+    state.clients = rows.map(mapClient);
+    state.clientsById = {};
+    state.clients.forEach(function (c) { state.clientsById[c.id] = c; });
+  }
+  function applyCounters(rows) {
+    state.counters = {};
+    rows.forEach(function (r) {
+      if (!state.counters[r.client_id]) state.counters[r.client_id] = {};
+      state.counters[r.client_id][r.month] = r;
+    });
+    state.clients.forEach(function (c) { c.counterRows = state.counters[c.id] || {}; });
+  }
+  function clientById(id) { return state.clientsById[id] || null; }
+  function archiveById(id) {
+    for (var i = 0; i < state.archive.length; i++) if (state.archive[i].id === id) return state.archive[i];
+    return null;
+  }
+  function updateLocalClient(client) {
+    var idx = -1;
+    for (var i = 0; i < state.clients.length; i++) if (state.clients[i].id === client.id) { idx = i; break; }
+    if (idx >= 0) state.clients[idx] = client;
+    state.clientsById[client.id] = client;
+  }
+
+  function buildMonths() {
+    var cur = kstMonth();
+    var set = {};
+    set[cur] = 1;
+    Object.keys(state.counters).forEach(function (cid) {
+      Object.keys(state.counters[cid]).forEach(function (m) { set[m] = 1; });
+    });
+    for (var i = 1; i <= 2; i++) {
+      var p = new Date(TODAY.getFullYear(), TODAY.getMonth() - i, 1);
+      set[p.getFullYear() + '-' + pad(p.getMonth() + 1)] = 1;
+    }
+    state.months = Object.keys(set).sort();
+    if (!state.month || state.months.indexOf(state.month) < 0) state.month = cur;
+  }
+
+  /* ---------------- 카운터 계산 ---------------- */
+  function currCounter(c, m) {
+    var row = c.counterRows ? c.counterRows[m] : null;
+    if (row && row.curr_bw !== null && row.curr_bw !== undefined && row.curr_color !== null && row.curr_color !== undefined) {
+      return { bw: Number(row.curr_bw), color: Number(row.curr_color) };
+    }
+    return null;
+  }
+  function counterBefore(c, m) {
+    var row = c.counterRows ? c.counterRows[m] : null;
+    if (row && row.prev_bw !== null && row.prev_bw !== undefined && row.prev_color !== null && row.prev_color !== undefined) {
+      return { bw: Number(row.prev_bw), color: Number(row.prev_color) };
+    }
+    var i = state.months.indexOf(m);
+    for (var j = i - 1; j >= 0; j--) {
+      var r2 = c.counterRows ? c.counterRows[state.months[j]] : null;
+      if (r2 && r2.curr_bw !== null && r2.curr_bw !== undefined && r2.curr_color !== null && r2.curr_color !== undefined) {
+        return { bw: Number(r2.curr_bw), color: Number(r2.curr_color) };
+      }
+    }
+    return { bw: c.start.bw || 0, color: c.start.color || 0 };
+  }
+  function usageOf(c, m) {
+    var cur = currCounter(c, m);
+    if (!cur) return null;
+    var prev = counterBefore(c, m);
+    return { bw: Math.max(0, cur.bw - prev.bw), color: Math.max(0, cur.color - prev.color) };
+  }
+  function planOf(c) {
+    var p = PLANS[c.plan] || PLANS.basic;
+    return { name: p.name, bw: c.base_bw, color: c.base_color };
+  }
+
+  function calcRow(c, m) {
+    var plan = planOf(c);
+    var prevC = counterBefore(c, m);
+    var cur = currCounter(c, m);
+    var used = usageOf(c, m) || { bw: 0, color: 0 };
+    var overBw = Math.max(0, used.bw - plan.bw);
+    var overColor = Math.max(0, used.color - plan.color);
+    var overFee = overBw * c.over_rate_bw + overColor * c.over_rate_color;
+    var total = c.rent + overFee;
+    var pm = prevMonth(m);
+    var prevUsed = pm ? usageOf(c, pm) : null;
+    var delta = null;
+    if (cur && prevUsed) {
+      var a = prevUsed.bw + prevUsed.color;
+      var b = used.bw + used.color;
+      if (a > 0) delta = (b - a) / a * 100;
+    }
+    var days = daysUntil(c.expiry);
+    return {
+      client: c, base: plan, prevCounter: prevC, counter: cur, used: used,
+      overBw: overBw, overColor: overColor, overFee: overFee, total: total,
+      done: !!cur, delta: delta, days: days,
+      rate: plan.bw ? used.bw / plan.bw * 100 : 0,
+      spike: delta !== null && delta >= 25,
+      drop: delta !== null && delta <= -25,
+      tonerLow: c.toner.k < 15,
+      expiring: days !== null && days >= 0 && days <= 45
+    };
+  }
+
+  function summary(m) {
+    var rows = state.clients.map(function (c) { return calcRow(c, m); });
+    var done = rows.filter(function (r) { return r.done; });
+    var revenue = rows.reduce(function (s, r) { return s + (r.done ? r.total : r.client.rent); }, 0);
+    var overRows = rows.filter(function (r) { return r.overFee > 0; });
+    return {
+      rows: rows,
+      total: rows.length,
+      done: done.length,
+      missing: rows.length - done.length,
+      revenue: revenue,
+      overCount: overRows.length,
+      overFee: overRows.reduce(function (s, r) { return s + r.overFee; }, 0),
+      spikeCount: rows.filter(function (r) { return r.spike; }).length,
+      tonerCount: rows.filter(function (r) { return r.tonerLow; }).length,
+      expCount: rows.filter(function (r) { return r.expiring; }).length
+    };
+  }
+
+  /* =========================================================
+     로그인 / 게이트
+     ========================================================= */
+  function showGate(msg) {
+    $('#app').hidden = true;
+    $('#gate').hidden = false;
+    $('#gateErr').textContent = msg || '';
+    $('#gatePw').value = '';
+    var field = $('#gateField');
+    field.classList.remove('is-bad');
+    if (msg) field.classList.add('is-bad');
+    $$('.gate-chip .gs').forEach(function (el) { el.textContent = '대기'; });
+    setTimeout(function () { try { $('#gatePw').focus(); } catch (e) { /* ignore */ } }, 30);
+  }
+
+  function openApp(fromRestore) {
+    $('#gate').hidden = true;
+    $('#app').hidden = false;
+    document.body.style.overflow = '';
+    renderAll();
+    setTab(state.tab || 'counter', false);
+    window.scrollTo(0, 0);
+    $$('.gate-chip .gs').forEach(function (el) { el.textContent = '연결됨'; });
+    if (!fromRestore) toast('통합 로그인되었습니다 · 4개 탭이 열렸습니다');
+  }
+
+  function setGateBusy(busy) {
+    var btn = $('#gateForm button[type="submit"]');
+    if (!btn) return;
+    btn.disabled = !!busy;
+    btn.textContent = busy ? '확인 중…' : '통합 로그인';
+  }
+
+  function doLogin(pw) {
+    var err = $('#gateErr');
+    var form = $('#gateForm');
+    if (!pw) {
+      err.textContent = '비밀번호를 입력해 주세요.';
+      $('#gateField').classList.add('is-bad');
+      $('#gatePw').focus();
+      return;
+    }
+    setGateBusy(true);
+    api('POST', '/api/login', { json: { password: pw } }).then(function (res) {
+      token = res.token;
+      try { localStorage.setItem(TOKEN_KEY, token); } catch (e) { /* ignore */ }
+      $('#gatePw').value = '';
+      err.textContent = '';
+      $('#gateField').classList.remove('is-bad');
+      return loadAll().then(function () {
+        openApp(false);
+      });
+    }).catch(function (e) {
+      var msg = (e && e.message) || '로그인에 실패했습니다.';
+      if (e && e.status === 401) msg = '비밀번호가 맞지 않습니다.';
+      err.textContent = msg;
+      $('#gateField').classList.add('is-bad');
+      form.classList.remove('is-shake');
+      void form.offsetWidth;
+      form.classList.add('is-shake');
+      $('#gatePw').focus();
+    }).then(function () {
+      setGateBusy(false);
+    });
+  }
+
+  /* ---------------- 탭 ---------------- */
+  function setTab(name, focusPanel) {
+    state.tab = name;
+    $$('.tab').forEach(function (btn) {
+      var on = btn.getAttribute('data-tab') === name;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      btn.tabIndex = on ? 0 : -1;
+    });
+    $$('.panel').forEach(function (p) {
+      p.hidden = p.id !== 'panel-' + name;
+    });
+    if (name === 'erp') renderErp();
+    if (name === 'archive') { renderDocs(); renderUsage(); }
+    if (name === 'remote') renderRemote();
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    if (focusPanel) {
+      var panel = $('#panel-' + name);
+      if (panel) panel.focus({ preventScroll: true });
+    }
+  }
+
+  /* ---------------- 렌더: 월 선택 ---------------- */
+  function renderMonthSelect() {
+    var sel = $('#monthSelect');
+    sel.innerHTML = state.months.slice().reverse().map(function (m) {
+      var closed = monthClosed(m);
+      return '<option value="' + m + '"' + (m === state.month ? ' selected' : '') + '>' +
+        monthLabel(m) + (closed ? ' · 마감' : ' · 진행 중') + '</option>';
+    }).join('');
+    var ms = $('#monthState');
+    var closed = monthClosed(state.month);
+    if (closed) {
+      ms.textContent = '마감 완료';
+      ms.classList.add('is-closed');
+    } else {
+      var p = state.month.split('-');
+      var last = new Date(Number(p[0]), Number(p[1]), 0);
+      var left = Math.round((last - new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate())) / 86400000);
+      ms.textContent = left >= 0 ? '마감 D-' + left : '마감일 지남';
+      ms.classList.remove('is-closed');
+    }
+  }
+
+  /* ---------------- 렌더: KPI ---------------- */
+  function renderKpis() {
+    var s = summary(state.month);
+    var closed = monthClosed(state.month);
+    var pct = s.total ? Math.round(s.done / s.total * 100) : 0;
+    var html = '';
+
+    html += '<article class="kpi">' +
+      '<div class="kpi-top"><span class="kpi-label">전체 거래처</span><span class="kpi-ico" aria-hidden="true">🏢</span></div>' +
+      '<p class="kpi-value">' + num(s.total) + '<small>개소</small></p>' +
+      '<p class="kpi-cap">' + monthLabel(state.month) + ' 기준 · 기기 ' + num(s.total) + '대</p>' +
+      '<div class="kpi-bar"><i style="width:100%; background:#DCE5F2"></i></div>' +
+      '</article>';
+
+    html += '<article class="kpi">' +
+      '<div class="kpi-top"><span class="kpi-label">검침 완료</span><span class="kpi-ico" aria-hidden="true">✅</span></div>' +
+      '<p class="kpi-value">' + num(s.done) + '<small>/ ' + num(s.total) + '</small></p>' +
+      '<p class="kpi-cap">' + (s.missing ? '미입력 <b>' + s.missing + '곳</b> · 미입력은 0원이 아니라 따로 표시' : '모든 거래처 검침 완료') + '</p>' +
+      '<div class="kpi-bar"><i style="width:' + pct + '%"></i></div>' +
+      (s.missing ? '<button type="button" class="kpi-btn" data-filter="missing">미입력만 보기 →</button>' :
+        '<button type="button" class="kpi-btn" data-filter="all">전체 보기 →</button>') +
+      '</article>';
+
+    html += '<article class="kpi is-accent">' +
+      '<div class="kpi-top"><span class="kpi-label">이번 달 예상 청구액</span><span class="kpi-ico" aria-hidden="true">💰</span></div>' +
+      '<p class="kpi-value">' + num(s.revenue) + '<small>원</small></p>' +
+      '<p class="kpi-cap">초과요금 포함 · VAT 별도' + (s.missing ? ' · 미입력 ' + s.missing + '곳은 기본료 기준' : '') + '</p>' +
+      '<div class="kpi-bar"><i style="width:' + Math.min(100, Math.round(s.revenue / 4000000 * 100)) + '%"></i></div>' +
+      '</article>';
+
+    html += '<article class="kpi">' +
+      '<div class="kpi-top"><span class="kpi-label">초과 발생 거래처</span><span class="kpi-ico" aria-hidden="true">📈</span></div>' +
+      '<p class="kpi-value">' + num(s.overCount) + '<small>곳</small></p>' +
+      '<p class="kpi-cap">초과요금 합계 <b>' + won(s.overFee) + '</b></p>' +
+      '<div class="kpi-bar"><i style="width:' + Math.min(100, Math.round(s.overCount / Math.max(1, s.total) * 100)) + '%"></i></div>' +
+      (s.overCount ? '<button type="button" class="kpi-btn" data-filter="over">초과 거래처만 보기 →</button>' : '') +
+      '</article>';
+
+    $('#kpis').innerHTML = html;
+    $('#tabNumCounter').textContent = s.done + '/' + s.total;
+    if (closed) {
+      $('#kpis').querySelectorAll('.kpi-cap').forEach(function (p) {
+        p.insertAdjacentHTML('beforeend', ' · <b>마감된 월</b>');
+      });
+    }
+  }
+
+  /* ---------------- 렌더: 확인할 일 ---------------- */
+  function renderAlerts() {
+    var s = summary(state.month);
+    var html = '<span class="alerts-title"><i class="adot"></i>이번 달 확인할 일</span>';
+    html += '<button type="button" class="alert-chip ' + (s.missing ? 'is-warn' : 'is-ok') + '" data-filter="missing">미입력 <b>' + s.missing + '</b>곳</button>';
+    html += '<button type="button" class="alert-chip ' + (s.spikeCount ? 'is-danger' : 'is-ok') + '" data-filter="spike">이상 급증 <b>' + s.spikeCount + '</b>곳</button>';
+    html += '<button type="button" class="alert-chip ' + (s.tonerCount ? 'is-warn' : 'is-ok') + '" data-filter="toner">토너 부족 <b>' + s.tonerCount + '</b>곳</button>';
+    html += '<button type="button" class="alert-chip ' + (s.expCount ? 'is-danger' : 'is-ok') + '" data-filter="expiring">계약 만료 임박 <b>' + s.expCount + '</b>곳</button>';
+    $('#alerts').innerHTML = html;
+  }
+
+  /* ---------------- 렌더: 필터 ---------------- */
+  function statusCounts() {
+    var rows = state.clients.map(function (c) { return calcRow(c, state.month); });
+    return {
+      all: rows.length,
+      missing: rows.filter(function (r) { return !r.done; }).length,
+      over: rows.filter(function (r) { return r.overFee > 0; }).length,
+      spike: rows.filter(function (r) { return r.spike; }).length,
+      toner: rows.filter(function (r) { return r.tonerLow; }).length,
+      expiring: rows.filter(function (r) { return r.expiring; }).length
+    };
+  }
+  function renderFilters() {
+    var cnt = statusCounts();
+    var groups = [
+      { key: 'all', label: '전체' },
+      { key: 'missing', label: '미입력만' },
+      { key: 'over', label: '초과 발생' },
+      { key: 'spike', label: '이상 급증' },
+      { key: 'toner', label: '토너 부족' }
+    ];
+    $('#statusFilters').innerHTML = groups.map(function (g) {
+      return '<button type="button" class="chip' + (state.status === g.key ? ' is-on' : '') + '" data-status="' + g.key + '" aria-pressed="' + (state.status === g.key) + '">' +
+        g.label + ' <em>' + cnt[g.key] + '</em></button>';
+    }).join('');
+
+    var models = [{ key: 'all', label: '기종 전체' }].concat(Object.keys(MODELS).map(function (k) {
+      var n = state.clients.filter(function (c) { return c.model === k; }).length;
+      return { key: k, label: MODELS[k].label + ' ' + n };
+    }));
+    $('#modelFilters').innerHTML = models.map(function (g) {
+      return '<button type="button" class="chip chip--model' + (state.model === g.key ? ' is-on' : '') + '" data-model="' + g.key + '" aria-pressed="' + (state.model === g.key) + '">' +
+        g.label + '</button>';
+    }).join('');
+  }
+
+  /* ---------------- 렌더: 표 ---------------- */
+  function filteredRows() {
+    var q = state.q.trim().toLowerCase();
+    return state.clients.filter(function (c) {
+      var r = calcRow(c, state.month);
+      if (state.status === 'missing' && r.done) return false;
+      if (state.status === 'over' && !(r.overFee > 0)) return false;
+      if (state.status === 'spike' && !r.spike) return false;
+      if (state.status === 'toner' && !r.tonerLow) return false;
+      if (state.status === 'expiring' && !r.expiring) return false;
+      if (state.model !== 'all' && c.model !== state.model) return false;
+      if (q) {
+        var hay = (c.name + ' ' + c.region + ' ' + MODELS[c.model].full + ' ' + c.contact).toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+  }
+
+  function signalsHtml(r) {
+    var out = '';
+    if (r.spike) out += '<span class="sig sig-up">급증 ' + (r.delta > 0 ? '+' : '') + r.delta.toFixed(0) + '%</span>';
+    if (r.drop) out += '<span class="sig sig-down">급감 ' + r.delta.toFixed(0) + '%</span>';
+    if (r.tonerLow) out += '<span class="sig sig-toner">토너 ' + r.client.toner.k + '%</span>';
+    if (r.expiring) out += '<span class="sig sig-exp">만료 ' + daysLabel(r.days) + '</span>';
+    if (r.done && r.rate >= 90) out += '<span class="sig sig-rate">상향 검토</span>';
+    if (r.done && r.rate > 0 && r.rate <= 50) out += '<span class="sig sig-rate">하향 검토</span>';
+    if (r.client.is_sample) out += '<span class="sig sig-sample">예시</span>';
+    return out ? '<div class="signals">' + out + '</div>' : '';
+  }
+
+  function rowHtml(c) {
+    var r = calcRow(c, state.month);
+    var closed = monthClosed(state.month);
+    var base = r.base;
+    var cur = currCounter(c, state.month);
+    var badBw = cur && cur.bw < r.prevCounter.bw;
+    var badColor = cur && cur.color < r.prevCounter.color;
+
+    var curCell;
+    if (closed) {
+      curCell = '<span class="cur-lock">' + (cur ? num(cur.bw) + ' / ' + num(cur.color) : '–') + '</span>';
+    } else {
+      curCell = '<div class="cur-inputs">' +
+        '<input class="cur-in' + (badBw ? ' is-bad' : '') + '" type="number" min="0" step="1" inputmode="numeric" ' +
+        'data-id="' + c.id + '" data-f="bw" value="' + (cur ? cur.bw : '') + '" placeholder="흑백" ' +
+        'aria-label="' + esc(c.name) + ' 당월 흑백 카운터"' + (badBw ? ' title="전월 카운터보다 작습니다"' : '') + '>' +
+        '<input class="cur-in' + (badColor ? ' is-bad' : '') + '" type="number" min="0" step="1" inputmode="numeric" ' +
+        'data-id="' + c.id + '" data-f="color" value="' + (cur ? cur.color : '') + '" placeholder="컬러" ' +
+        'aria-label="' + esc(c.name) + ' 당월 컬러 카운터"' + (badColor ? ' title="전월 카운터보다 작습니다"' : '') + '>' +
+        '</div>';
+    }
+
+    var usedSub = r.delta === null ? '' :
+      '<span class="sub"><span class="delta ' + (r.delta > 0 ? 'up' : r.delta < 0 ? 'down' : 'flat') + '">' +
+      (r.delta > 0 ? '▲' : r.delta < 0 ? '▼' : '–') + ' ' + Math.abs(r.delta).toFixed(0) + '% 전월 대비</span></span>';
+
+    var overSub = r.overFee > 0 ?
+      '<span class="sub">흑 ' + num(r.overBw) + ' · 컬러 ' + num(r.overColor) + '</span>' : '';
+
+    var stateCell = closed ? '<span class="state state-closed">마감</span>' :
+      (r.done ? '<span class="state state-done">완료</span>' : '<span class="state state-miss">미입력</span>');
+
+    return '<tr data-id="' + c.id + '"' + (!r.done && !closed ? ' class="is-missing"' : '') + '>' +
+      '<td><div class="client-cell">' +
+      '<button type="button" class="client-name" data-drawer="' + c.id + '">' + esc(c.name) +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>' +
+      '<span class="client-meta">' + esc(c.region) + '</span>' +
+      signalsHtml(r) +
+      '</div></td>' +
+      '<td><span class="model-badge">' + MODELS[c.model].label + '</span></td>' +
+      '<td class="num">' + num(c.rent) + '</td>' +
+      '<td class="num"><span class="num-cell">' + num(base.bw) + '<span class="u">/</span>' + num(base.color) + '</span></td>' +
+      '<td class="num"><span class="num-cell">' + num(r.prevCounter.bw) + '<span class="u">/</span>' + num(r.prevCounter.color) + '</span></td>' +
+      '<td class="num">' + curCell + '</td>' +
+      '<td class="num" data-cell="used"><span class="num-cell">' + num(r.used.bw) + '<span class="u">/</span>' + num(r.used.color) + usedSub + '</span></td>' +
+      '<td class="num" data-cell="over"><span class="num-cell"><span class="over-amt' + (r.overFee ? '' : ' zero') + '">' + (r.overFee ? num(r.overFee) : '–') + '</span>' + overSub + '</span></td>' +
+      '<td class="num" data-cell="total"><span class="total-amt">' + num(r.total) + '</span></td>' +
+      '<td class="num" data-cell="state">' + stateCell + '</td>' +
+      '</tr>';
+  }
+
+  function renderTable() {
+    var list = filteredRows();
+    var pages = Math.max(1, Math.ceil(list.length / state.perPage));
+    if (state.page > pages) state.page = pages;
+    if (state.page < 1) state.page = 1;
+    var start = (state.page - 1) * state.perPage;
+    var pageRows = list.slice(start, start + state.perPage);
+
+    $('#counterBody').innerHTML = pageRows.map(rowHtml).join('');
+    $('#counterCards').innerHTML = pageRows.map(cardHtml).join('');
+    $('#tableEmpty').hidden = list.length > 0;
+    $('#cardsEmpty').hidden = list.length > 0;
+    $('#counterTableWrap').setAttribute('aria-busy', 'false');
+
+    var from = list.length ? start + 1 : 0;
+    var to = Math.min(start + state.perPage, list.length);
+    $('#tableCount').innerHTML = '전체 <b>' + num(state.clients.length) + '</b>곳 중 <b>' + num(from) + '–' + num(to) + '</b> 표시' +
+      (list.length !== state.clients.length ? ' · 필터 <b>' + num(list.length) + '</b>곳' : '') +
+      ' · ' + monthLabel(state.month);
+
+    renderPager(pages);
+  }
+
+  function renderPager(pages) {
+    var html = '';
+    html += '<button type="button" class="pg pg-arrow" data-page="' + (state.page - 1) + '" aria-label="이전 페이지"' + (state.page === 1 ? ' disabled' : '') + '>' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>';
+    for (var i = 1; i <= pages; i++) {
+      html += '<button type="button" class="pg' + (i === state.page ? ' is-on' : '') + '" data-page="' + i + '"' +
+        (i === state.page ? ' aria-current="page"' : '') + '>' + i + '</button>';
+    }
+    html += '<button type="button" class="pg pg-arrow" data-page="' + (state.page + 1) + '" aria-label="다음 페이지"' + (state.page === pages ? ' disabled' : '') + '>' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>';
+    $('#pager').innerHTML = pages > 1 ? html : '';
+  }
+
+  function updateChips() {
+    var cnt = statusCounts();
+    $$('#statusFilters .chip').forEach(function (chip) {
+      var k = chip.getAttribute('data-status');
+      var em = chip.querySelector('em');
+      if (em) em.textContent = cnt[k];
+    });
+    var s = summary(state.month);
+    $('#tabNumCounter').textContent = s.done + '/' + s.total;
+  }
+
+  function rowEl(id) { return $('#counterBody tr[data-id="' + id + '"]'); }
+
+  function deltaHtml(r, label) {
+    if (r.delta === null) return '';
+    var cls = r.delta > 0 ? 'up' : r.delta < 0 ? 'down' : 'flat';
+    var arrow = r.delta > 0 ? '▲' : r.delta < 0 ? '▼' : '–';
+    return '<span class="delta ' + cls + '">' + arrow + ' ' + Math.abs(r.delta).toFixed(0) + '%' + (label ? ' 전월 대비' : '') + '</span>';
+  }
+  function stateChip(r, closed) {
+    if (closed) return '<span class="state state-closed">마감</span>';
+    return r.done ? '<span class="state state-done">완료</span>' : '<span class="state state-miss">미입력</span>';
+  }
+
+  /* ---------- 모바일 카드 ---------- */
+  function cardHtml(c) {
+    var r = calcRow(c, state.month);
+    var closed = monthClosed(state.month);
+    var plan = r.base;
+    var cur = currCounter(c, state.month);
+    var prev = r.prevCounter;
+
+    var inputs = '';
+    if (closed) {
+      inputs = '<span class="c-prev">' + (cur ? num(cur.bw) + ' / ' + num(cur.color) : '–') + '</span>';
+    } else {
+      inputs = '<div class="cur-inputs">' +
+        '<input class="cur-in' + (cur && cur.bw < prev.bw ? ' is-bad' : '') + '" type="number" min="0" step="1" inputmode="numeric" data-id="' + c.id + '" data-f="bw" value="' + (cur ? cur.bw : '') + '" placeholder="흑백" aria-label="' + esc(c.name) + ' 당월 흑백 카운터">' +
+        '<input class="cur-in' + (cur && cur.color < prev.color ? ' is-bad' : '') + '" type="number" min="0" step="1" inputmode="numeric" data-id="' + c.id + '" data-f="color" value="' + (cur ? cur.color : '') + '" placeholder="컬러" aria-label="' + esc(c.name) + ' 당월 컬러 카운터">' +
+        '</div>';
+    }
+
+    return '<article class="c-card' + (!r.done && !closed ? ' is-missing' : '') + '" data-id="' + c.id + '">' +
+      '<div class="c-head">' +
+      '<button type="button" class="c-name" data-drawer="' + c.id + '">' + esc(c.name) +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>' +
+      stateChip(r, closed) +
+      '</div>' +
+      '<p class="c-meta"><span class="model-badge">' + MODELS[c.model].label + '</span>' +
+      '<span>기본 ' + num(plan.bw) + ' / ' + num(plan.color) + '</span><span>· 기본료 ' + num(c.rent) + '원</span></p>' +
+      (signalsHtml(r) || '') +
+      '<div class="c-rows">' +
+      '<span class="c-lbl">전월 카운터</span><span class="c-prev">' + num(prev.bw) + ' / ' + num(prev.color) + '</span>' +
+      '<span class="c-lbl">당월 카운터</span>' + inputs +
+      '</div>' +
+      '<dl class="c-calc">' +
+      '<div><dt>사용매수</dt><dd data-cell="used">' + num(r.used.bw) + ' / ' + num(r.used.color) + deltaHtml(r, true) + '</dd></div>' +
+      '<div><dt>초과요금</dt><dd data-cell="over" class="' + (r.overFee ? 'c-over' : '') + '">' + (r.overFee ? num(r.overFee) + '원' : '–') + '</dd></div>' +
+      '<div><dt>청구합계</dt><dd data-cell="total" class="c-total">' + num(r.total) + '원</dd></div>' +
+      '</dl></article>';
+  }
+
+  function updateMobileCard(c) {
+    var el = $('#counterCards [data-id="' + c.id + '"]');
+    if (!el) return;
+    var r = calcRow(c, state.month);
+    var used = el.querySelector('[data-cell="used"]');
+    if (used) used.innerHTML = num(r.used.bw) + ' / ' + num(r.used.color) + deltaHtml(r, true);
+    var over = el.querySelector('[data-cell="over"]');
+    if (over) {
+      over.textContent = r.overFee ? num(r.overFee) + '원' : '–';
+      over.classList.toggle('c-over', !!r.overFee);
+    }
+    var tot = el.querySelector('[data-cell="total"]');
+    if (tot) tot.textContent = num(r.total) + '원';
+    var st = el.querySelector('.c-head .state');
+    if (st) st.outerHTML = stateChip(r, monthClosed(state.month));
+    el.classList.toggle('is-missing', !r.done && !monthClosed(state.month));
+    var cur = currCounter(c, state.month);
+    var prev = counterBefore(c, state.month);
+    $$('.cur-in', el).forEach(function (inp) {
+      var isBw = inp.getAttribute('data-f') === 'bw';
+      inp.classList.toggle('is-bad', !!cur && (isBw ? cur.bw < prev.bw : cur.color < prev.color));
+    });
+    var sigBox = el.querySelector('.signals');
+    if (sigBox) sigBox.outerHTML = signalsHtml(r) || '';
+    else if (signalsHtml(r)) {
+      var meta = el.querySelector('.c-meta');
+      if (meta) meta.insertAdjacentHTML('afterend', signalsHtml(r));
+    }
+  }
+
+  function updateRowVisual(c) {
+    var tr = rowEl(c.id);
+    if (!tr) return;
+    var r = calcRow(c, state.month);
+    var usedCell = tr.querySelector('[data-cell="used"]');
+    if (usedCell) {
+      var sub = r.delta === null ? '' :
+        '<span class="sub"><span class="delta ' + (r.delta > 0 ? 'up' : r.delta < 0 ? 'down' : 'flat') + '">' +
+        (r.delta > 0 ? '▲' : r.delta < 0 ? '▼' : '–') + ' ' + Math.abs(r.delta).toFixed(0) + '% 전월 대비</span></span>';
+      usedCell.innerHTML = '<span class="num-cell">' + num(r.used.bw) + '<span class="u">/</span>' + num(r.used.color) + sub + '</span>';
+    }
+    var overCell = tr.querySelector('[data-cell="over"]');
+    if (overCell) {
+      overCell.innerHTML = '<span class="num-cell"><span class="over-amt' + (r.overFee ? '' : ' zero') + '">' +
+        (r.overFee ? num(r.overFee) : '–') + '</span>' +
+        (r.overFee > 0 ? '<span class="sub">흑 ' + num(r.overBw) + ' · 컬러 ' + num(r.overColor) + '</span>' : '') + '</span>';
+    }
+    var totalCell = tr.querySelector('[data-cell="total"]');
+    if (totalCell) totalCell.innerHTML = '<span class="total-amt">' + num(r.total) + '</span>';
+    var stateCell = tr.querySelector('[data-cell="state"]');
+    if (stateCell) {
+      stateCell.innerHTML = r.done ? '<span class="state state-done">완료</span>' : '<span class="state state-miss">미입력</span>';
+    }
+    tr.classList.toggle('is-missing', !r.done);
+
+    var inputs = tr.querySelectorAll('.cur-in');
+    if (inputs.length === 2) {
+      var cur = currCounter(c, state.month);
+      var prev = counterBefore(c, state.month);
+      inputs[0].classList.toggle('is-bad', !!cur && cur.bw < prev.bw);
+      inputs[1].classList.toggle('is-bad', !!cur && cur.color < prev.color);
+      inputs[0].title = cur && cur.bw < prev.bw ? '전월 카운터보다 작습니다' : '';
+      inputs[1].title = cur && cur.color < prev.color ? '전월 카운터보다 작습니다' : '';
+    }
+  }
+
+  /* ---------- 카운터 입력 → D1 저장 ---------- */
+  function setLocalCounter(c, m, bwRaw, colorRaw) {
+    var prev = counterBefore(c, m);
+    var row = c.counterRows[m];
+    if (!row) {
+      row = {
+        id: null, client_id: c.id, month: m,
+        prev_bw: prev.bw, prev_color: prev.color,
+        curr_bw: null, curr_color: null,
+        extra_fee: 0, total_fee: c.rent, billed: 0, note: '', updated_at: ''
+      };
+    } else {
+      row.prev_bw = prev.bw;
+      row.prev_color = prev.color;
+    }
+    if (bwRaw === '' && colorRaw === '') {
+      row.curr_bw = null;
+      row.curr_color = null;
+      row.extra_fee = 0;
+      row.total_fee = c.rent;
+    } else {
+      var bw = Math.max(0, parseInt(bwRaw, 10) || 0);
+      var color = Math.max(0, parseInt(colorRaw, 10) || 0);
+      var used = { bw: Math.max(0, bw - prev.bw), color: Math.max(0, color - prev.color) };
+      var plan = planOf(c);
+      var ob = Math.max(0, used.bw - plan.bw);
+      var oc = Math.max(0, used.color - plan.color);
+      row.curr_bw = bw;
+      row.curr_color = color;
+      row.extra_fee = ob * c.over_rate_bw + oc * c.over_rate_color;
+      row.total_fee = c.rent + row.extra_fee;
+    }
+    c.counterRows[m] = row;
+    if (!state.counters[c.id]) state.counters[c.id] = {};
+    state.counters[c.id][m] = row;
+    return row;
+  }
+
+  var saveTimers = {};
+  function saveCounterSoon(c) {
+    var m = state.month;
+    var key = c.id + '|' + m;
+    clearTimeout(saveTimers[key]);
+    flashSave('저장 중…');
+    saveTimers[key] = setTimeout(function () {
+      var row = c.counterRows[m];
+      if (!row) return;
+      var payload = { curr_bw: row.curr_bw, curr_color: row.curr_color };
+      api('PUT', '/api/counters/' + encodeURIComponent(c.id) + '/' + m, { json: payload })
+        .then(function (res) {
+          if (res && res.counter) {
+            c.counterRows[m] = res.counter;
+            if (!state.counters[c.id]) state.counters[c.id] = {};
+            state.counters[c.id][m] = res.counter;
+          }
+          flashSave('저장됨 ✓');
+          updateChips();
+          if (state.status === 'missing') renderTable();
+          if (state.drawerId === c.id) renderDrawer(c.id);
+        })
+        .catch(function (err) {
+          flashSave('저장 실패');
+          toast('카운터 저장 실패: ' + err.message);
+        });
+    }, 550);
+  }
+
+  function onCounterInput(ev) {
+    var inp = ev.target;
+    if (!inp.classList || !inp.classList.contains('cur-in')) return;
+    var c = clientById(inp.getAttribute('data-id'));
+    if (!c) return;
+    var wrap = inp.closest('.cur-inputs');
+    if (!wrap) return;
+    var inputs = wrap.querySelectorAll('.cur-in');
+    var bwRaw = inputs[0].value.trim();
+    var colorRaw = inputs[1].value.trim();
+    setLocalCounter(c, state.month, bwRaw, colorRaw);
+    updateRowVisual(c);
+    updateMobileCard(c);
+    renderKpis();
+    renderAlerts();
+    updateChips();
+    if (state.drawerId === c.id) renderDrawer(c.id);
+    saveCounterSoon(c);
+  }
+
+  /* =========================================================
+     자료실 (R2)
+     ========================================================= */
+  function renderUsage() {
+    var u = state.usage;
+    if (!u) return;
+    var bytes = Number(u.r2_bytes) || 0;
+    var limit = Number(u.r2_limit_bytes) || 9663676416;
+    var pct = limit ? Math.min(100, bytes / limit * 100) : 0;
+    var status = pct >= 95 ? '한도 임박' : pct >= 80 ? '한도 주의' : '무료 한도 내 안전';
+    var label = $('#usageLabel');
+    if (label) label.textContent = mbLabel(bytes) + ' / 9.0 GB · ' + status;
+    var fill = $('#usageFill');
+    if (fill) {
+      fill.style.width = Math.max(bytes > 0 ? 2 : 0, pct).toFixed(1) + '%';
+      fill.className = pct >= 95 ? 'is-crit' : pct >= 80 ? 'is-warn' : '';
+    }
+    var sub = $('#usageSub');
+    if (sub) sub.textContent = '파일 ' + num(u.file_count || 0) + '개 · Cloudflare R2 무료 10GB 중 9GB(90%)에서 업로드 자동 차단';
+    $('#tabNumArchive').textContent = state.archive.length;
+  }
+
+  function renderDocCats() {
+    var counts = { all: state.archive.length };
+    state.archive.forEach(function (d) { counts[d.category] = (counts[d.category] || 0) + 1; });
+    $('#docCats').innerHTML = Object.keys(DOC_CATS).map(function (k) {
+      return '<button type="button" role="tab" aria-selected="' + (state.docCat === k) + '" class="chip' +
+        (state.docCat === k ? ' is-on' : '') + '" data-doc-cat="' + k + '">' + DOC_CATS[k].label + ' <em>' + (counts[k] || 0) + '</em></button>';
+    }).join('');
+    $('#tabNumArchive').textContent = state.archive.length;
+  }
+
+  function docType(item) {
+    if (!item.filename) return 'LINK';
+    var parts = String(item.filename).split('.');
+    var ext = parts.length > 1 ? parts.pop().toUpperCase() : 'FILE';
+    return ext.length > 5 || !ext ? 'FILE' : ext;
+  }
+  function docDownloadUrl(item) {
+    if (!item) return '';
+    if (item.r2_key) {
+      return API_BASE + '/api/archive/download/' + encodeURIComponent(item.id) + '?token=' + encodeURIComponent(token);
+    }
+    return item.external_url || '';
+  }
+  function formatDate(iso) { return String(iso || '').slice(0, 10); }
+
+  function renderDocs() {
+    renderDocCats();
+    var q = state.docQ.trim().toLowerCase();
+    var list = state.archive.filter(function (d) {
+      if (state.docCat !== 'all' && d.category !== state.docCat) return false;
+      if (q && ((d.title || '') + ' ' + (d.description || '') + ' ' + (d.model || '') + ' ' + (d.filename || '')).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+    var empty = $('#docEmpty');
+    empty.hidden = list.length > 0;
+    if (!list.length) {
+      empty.textContent = state.archive.length ? '해당 분류에 자료가 없습니다.' : '아직 등록된 자료가 없습니다. 오른쪽 위 + 자료 등록으로 첫 파일을 올려 보세요.';
+    }
+    $('#docGrid').innerHTML = list.map(function (d) {
+      var catCls = 'cat-' + (CAT_ORDER[d.category] || 4);
+      var isNew = state.justAddedDocId === d.id;
+      var sizeTxt = d.r2_key ? fmtBytes(d.size_bytes) : '외부 링크';
+      var dlLabel = d.r2_key ? '다운로드' : '링크 열기';
+      return '<article class="doc-card" data-doc="' + d.id + '">' +
+        '<div class="doc-top">' +
+        '<span class="doc-cat ' + catCls + '">' + esc(DOC_CATS[d.category] ? DOC_CATS[d.category].label : '기타') + '</span>' +
+        '<span class="doc-model">' + esc(d.model || '4기종 공통') + '</span>' +
+        (d.version ? '<span class="doc-model">' + esc(d.version) + '</span>' : '') +
+        (isNew ? '<span class="doc-new">방금 등록</span>' : '') +
+        '</div>' +
+        '<h3 class="doc-title">' + esc(d.title) + '</h3>' +
+        '<p class="doc-desc">' + esc(d.description || d.filename || (d.external_url || '')) + '</p>' +
+        '<div class="doc-meta"><span class="doc-type">' + esc(docType(d)) + '</span><span>' + esc(sizeTxt) + '</span>' +
+        '<span>· ' + esc(formatDate(d.created_at)) + '</span></div>' +
+        '<div class="doc-actions">' +
+        '<button type="button" class="doc-btn is-primary" data-doc-copy="' + d.id + '">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.4"/><path d="M15 5.5V4.8A1.8 1.8 0 0 0 13.2 3H5.8A1.8 1.8 0 0 0 4 4.8v7.4A1.8 1.8 0 0 0 5.8 14h.7"/></svg>' +
+        '링크 복사</button>' +
+        '<button type="button" class="doc-btn" data-doc-dl="' + d.id + '">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 19.5h14"/></svg>' +
+        dlLabel + '</button>' +
+        '<button type="button" class="doc-btn doc-btn-del" data-doc-del="' + d.id + '" aria-label="자료 삭제">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>' +
+        '삭제</button>' +
+        '</div></article>';
+    }).join('');
+  }
+
+  /* =========================================================
+     ERP
+     ========================================================= */
+  function monthLogCost(clientId, month) {
+    var sum = 0;
+    state.logs.forEach(function (l) {
+      if (l.client_id === clientId && String(l.created_at || '').slice(0, 7) === month) {
+        sum += Number(l.cost) || 0;
+      }
+    });
+    return sum;
+  }
+
+  function renderErp() {
+    var s = summary(state.month);
+
+    /* 재고 (예시) */
+    $('#stockList').innerHTML = STOCK.map(function (it) {
+      var pct = Math.round(it.have / it.need * 100);
+      var cls = pct <= 30 ? 'crit' : pct <= 60 ? 'low' : '';
+      var alert = pct <= 40 ? '<span class="stock-alert">발주 필요</span>' : '';
+      return '<div class="stock-row">' +
+        '<span class="stock-name"><code>' + it.code + '</code>' + it.name + ' ' + alert + '</span>' +
+        '<span class="stock-qty">' + it.have + '<small>/ ' + it.need + it.unit + '</small></span>' +
+        '<span class="stock-bar"><i class="' + cls + '" style="width:' + pct + '%"></i></span>' +
+        '</div>';
+    }).join('');
+
+    /* 발행 현황: billed 플래그 기준 */
+    var doneRows = s.rows.filter(function (r) { return r.done; });
+    var invDone = doneRows.filter(function (r) {
+      var row = r.client.counterRows[state.month];
+      return row && Number(row.billed) === 1;
+    }).length;
+    var invWait = doneRows.length - invDone;
+    var invMiss = s.missing;
+    var totalInv = Math.max(1, invDone + invWait + invMiss);
+    $('#invoiceAmount').textContent = won(s.revenue);
+    $('#invoiceBars').innerHTML =
+      '<i class="b-ok" style="width:' + (invDone / totalInv * 100) + '%"></i>' +
+      '<i class="b-wait" style="width:' + (invWait / totalInv * 100) + '%"></i>' +
+      '<i class="b-miss" style="width:' + (invMiss / totalInv * 100) + '%"></i>';
+    $('#invDone').textContent = invDone;
+    $('#invWait').textContent = invWait;
+    $('#invMiss').textContent = invMiss;
+    var invTag = $('#erpInvoice .erp-tag');
+    if (invTag) invTag.textContent = monthLabel(state.month);
+
+    /* 손익 */
+    var rows = s.rows.map(function (r) {
+      var pm = prevMonth(state.month);
+      var used = r.done ? r.used : (pm ? (usageOf(r.client, pm) || { bw: 0, color: 0 }) : { bw: 0, color: 0 });
+      var supply = Math.round(used.bw * COST_BW + used.color * COST_COLOR);
+      var logCost = monthLogCost(r.client.id, state.month);
+      var service = r.client.service + logCost;
+      var cost = supply + service;
+      var income = r.done ? r.total : r.client.rent;
+      var profit = income - cost;
+      var margin = income > 0 ? profit / income * 100 : 0;
+      return { r: r, supply: supply, service: service, logCost: logCost, income: income, profit: profit, margin: margin };
+    }).sort(function (a, b) { return a.margin - b.margin; });
+    var totalIncome = rows.reduce(function (x, o) { return x + o.income; }, 0);
+    var totalCost = rows.reduce(function (x, o) { return x + o.supply + o.service; }, 0);
+    var totalProfit = totalIncome - totalCost;
+    var avgMargin = totalIncome ? totalProfit / totalIncome * 100 : 0;
+
+    $('#pnlSummary').innerHTML =
+      '<div class="pnl-kpi"><span>이번 달 임대 수입</span><b>' + won(totalIncome) + '</b></div>' +
+      '<div class="pnl-kpi"><span>소모품·유지비 합계</span><b>' + won(totalCost) + '</b></div>' +
+      '<div class="pnl-kpi"><span>월 손익</span><b class="' + (totalProfit >= 0 ? 'pos' : 'neg') + '">' + won(totalProfit) + '</b></div>' +
+      '<div class="pnl-kpi"><span>평균 마진</span><b>' + avgMargin.toFixed(1) + '%</b></div>';
+
+    $('#pnlBody').innerHTML = rows.slice(0, 8).map(function (o) {
+      var cls = o.margin < 25 ? 'neg' : o.margin < 40 ? 'low' : '';
+      return '<tr>' +
+        '<td><span class="pnl-name">' + esc(o.r.client.name) + '</span><span class="pnl-model">' + MODELS[o.r.client.model].label + '</span>' +
+        (o.r.done ? '' : ' <span class="sig sig-toner">전월 추정</span>') +
+        '<span class="pnl-sub">임대 ' + num(o.income) + ' · 원가 ' + num(o.supply + o.service) + '</span></td>' +
+        '<td class="num pnl-income">' + num(o.income) + '</td>' +
+        '<td class="num pnl-supply">' + num(o.supply) + '</td>' +
+        '<td class="num pnl-service">' + num(o.service) + '</td>' +
+        '<td class="num"><span class="' + (o.profit >= 0 ? 'pnl-gain' : 'pnl-loss') + '">' + num(o.profit) + '</span></td>' +
+        '<td><div class="pnl-margin"><span class="mb"><i class="' + cls + '" style="width:' + Math.max(0, Math.min(100, o.margin)) + '%"></i></span>' +
+        '<em>' + o.margin.toFixed(0) + '%</em></div></td>' +
+        '</tr>';
+    }).join('');
+
+    var low = rows.filter(function (o) { return o.margin < 30; }).length;
+    $('#pnlNote').innerHTML = '마진 낮은 순 8곳 · ' + (low ? '30% 미만 <b>' + low + '곳</b>은 기본매수·기종 조정 후보' : '30% 미만 거래처 없음') +
+      (s.missing ? ' · 미입력 ' + s.missing + '곳은 전월 사용량으로 추정' : '');
+
+    renderLogs();
+  }
+
+  function renderLogs() {
+    var sel = $('#logClient');
+    if (!sel) return;
+    var wanted = state.logClientId && clientById(state.logClientId) ? state.logClientId : (state.clients[0] ? state.clients[0].id : '');
+    sel.innerHTML = state.clients.map(function (c) {
+      return '<option value="' + c.id + '">' + esc(c.name) + ' · ' + esc(c.region) + '</option>';
+    }).join('');
+    if (wanted) sel.value = wanted;
+
+    var list = state.logs;
+    if (!list.length) {
+      $('#logList').innerHTML = '<p class="table-empty" style="padding:18px">아직 운영 기록이 없습니다. 위에서 첫 기록을 추가해 보세요.</p>';
+      return;
+    }
+    $('#logList').innerHTML = list.slice(0, 12).map(function (l) {
+      return '<div class="log-item">' +
+        '<span class="log-kind">' + esc(l.kind) + '</span>' +
+        '<div class="log-body"><b>' + esc(l.client_name || '') + '</b><span>' + esc(l.summary) + '</span></div>' +
+        (Number(l.cost) ? '<span class="log-cost">' + num(l.cost) + '원</span>' : '') +
+        '<span class="log-date">' + esc(formatDate(l.created_at)) + '</span>' +
+        '<button type="button" class="log-del" data-log-del="' + l.id + '" aria-label="기록 삭제">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>' +
+        '</div>';
+    }).join('');
+  }
+
+  /* =========================================================
+     원격지원
+     ========================================================= */
+  function remoteText() {
+    var c = clientById(state.remoteClientId);
+    var tool = REMOTE_TOOLS[state.remoteTool];
+    var code = $('#remoteCode').value.trim();
+    var lines = [];
+    lines.push('[카피온 원격지원 안내]');
+    lines.push('안녕하세요, 카피온입니다.');
+    lines.push((c ? c.name + ' ' : '') + '복합기 상태를 확인하기 위해 원격지원을 진행하겠습니다.');
+    lines.push('');
+    lines.push('· 프로그램: ' + tool.name);
+    lines.push('· 접속 코드: ' + (code || '발급 후 문자로 회신해 주세요'));
+    lines.push('');
+    lines.push('진행 방법');
+    tool.steps.forEach(function (s, i) { lines.push((i + 1) + ') ' + s); });
+    lines.push('');
+    lines.push('지원 시간: 평일 09:00~18:00');
+    lines.push('문의: 010-6822-9088 (카피온 김정민)');
+    lines.push('');
+    lines.push('지원이 끝나면 원격 프로그램을 종료해 주세요. 감사합니다.');
+    return lines.join('\n');
+  }
+  function renderRemote() {
+    var sel = $('#remoteClient');
+    var wanted = state.remoteClientId;
+    sel.innerHTML = state.clients.map(function (c) {
+      return '<option value="' + c.id + '">' + esc(c.name) + ' · ' + esc(c.region) + '</option>';
+    }).join('');
+    if (!clientById(wanted)) {
+      wanted = state.clients[0] ? state.clients[0].id : '';
+      state.remoteClientId = wanted;
+    }
+    sel.value = wanted;
+    $('#remoteTools').innerHTML = Object.keys(REMOTE_TOOLS).map(function (k) {
+      return '<button type="button" class="chip' + (state.remoteTool === k ? ' is-on' : '') + '" data-tool="' + k + '" aria-pressed="' + (state.remoteTool === k) + '">' +
+        REMOTE_TOOLS[k].name + '</button>';
+    }).join('');
+    $('#remoteMsg').textContent = remoteText();
+    var c = clientById(state.remoteClientId);
+    $('#remotePhone').textContent = c ? c.phone : '010-6822-9088';
+  }
+
+  /* =========================================================
+     드로어 (거래처 상세)
+     ========================================================= */
+  function renderDrawer(id) {
+    var c = clientById(id);
+    if (!c) return;
+    var r = calcRow(c, state.month);
+    var plan = planOf(c);
+    var d = r.days;
+    var daysCls = d !== null && d <= 45 ? 'dd-day' : '';
+
+    var months = state.months.slice(-3);
+    var vals = months.map(function (m) {
+      var u = usageOf(c, m);
+      return { m: m, total: u ? u.bw + u.color : null };
+    });
+    var maxVal = Math.max.apply(null, vals.map(function (v) { return v.total || 0; }).concat([1]));
+
+    var chart = '<div class="mini-chart">' + vals.map(function (v) {
+      var h = v.total === null ? 3 : Math.max(6, Math.round(v.total / maxVal * 74));
+      return '<div class="mini-col' + (v.m === state.month ? ' is-now' : '') + '">' +
+        '<span class="mini-val">' + (v.total === null ? '미입력' : num(v.total)) + '</span>' +
+        '<span class="mini-bar" style="height:' + h + 'px"></span>' +
+        '<span class="mini-lab">' + Number(v.m.split('-')[1]) + '월</span></div>';
+    }).join('') + '</div>';
+
+    function supplyRow(label, pct) {
+      var cls = pct <= 15 ? 'crit' : pct <= 35 ? 'low' : '';
+      return '<div class="supply-row"><span>' + label + '</span><b>' + pct + '%</b>' +
+        '<span class="supply-bar"><i class="' + cls + '" style="width:' + pct + '%"></i></span></div>';
+    }
+
+    var html = '' +
+      '<div class="drawer-head">' +
+      '<div><h3 id="drawerTitle">' + esc(c.name) + '</h3>' +
+      '<div class="drawer-sub"><span class="model-badge">' + MODELS[c.model].label + '</span>' +
+      '<span class="client-meta">' + esc(c.region) + '</span>' +
+      (c.is_sample ? '<span class="sig sig-sample">예시</span>' : '') +
+      (r.done ? '<span class="state state-done">검침 완료</span>' : '<span class="state state-miss">미입력</span>') +
+      '</div></div>' +
+      '<button type="button" class="drawer-close" id="drawerClose" aria-label="상세 닫기">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>' +
+      '</div>' +
+
+      '<div class="drawer-calc">' +
+      '<div class="calc-item"><span>당월 카운터 (흑/컬러)</span><b>' + (r.counter ? num(r.counter.bw) + ' / ' + num(r.counter.color) : '미입력') + '</b></div>' +
+      '<div class="calc-item"><span>사용매수 (흑/컬러)</span><b>' + num(r.used.bw) + ' / ' + num(r.used.color) + '</b></div>' +
+      '<div class="calc-item"><span>초과요금</span><b>' + won(r.overFee) + '</b></div>' +
+      '<div class="calc-item"><span>청구합계 (VAT 별도)</span><b>' + won(r.total) + '</b></div>' +
+      '<p class="calc-note">기본매수 ' + num(plan.bw) + ' / ' + num(plan.color) + ' · 초과 흑백 ' + c.over_rate_bw + '원 · 컬러 ' + c.over_rate_color + '원 / 장</p>' +
+      '</div>' +
+
+      '<section class="drawer-sec"><h4>연락처</h4>' +
+      '<dl class="kv"><dt>담당자</dt><dd>' + esc(c.contact || '–') + '</dd></dl>' +
+      '<dl class="kv"><dt>전화</dt><dd>' + esc(c.phone || '–') + '</dd></dl>' +
+      '<div class="contact-row">' +
+      '<a class="contact-btn" href="tel:' + String(c.phone).replace(/[^0-9]/g, '') + '">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h3l1.5 4-2 1.5a12 12 0 0 0 6 6l1.5-2 4 1.5v3a2 2 0 0 1-2.2 2A17 17 0 0 1 4.5 5.7a2 2 0 0 1 2-2.2Z"/></svg>전화</a>' +
+      '<a class="contact-btn" href="sms:' + String(c.phone).replace(/[^0-9]/g, '') + '">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5c0 4-3.8 7.2-8.5 7.2-1 0-2-.15-2.9-.42L4 20l1.3-3.6C4.2 15.1 3.5 13.4 3.5 11.5c0-4 3.8-7.2 8.5-7.2s8.5 3.2 8.5 7.2Z"/></svg>문자</a>' +
+      '</div></section>' +
+
+      '<section class="drawer-sec"><h4>계약 · 설치 정보</h4>' +
+      '<dl class="kv"><dt>관리번호</dt><dd>' + esc(c.serial || '–') + '</dd></dl>' +
+      '<dl class="kv"><dt>설치일</dt><dd>' + esc(c.installed || '–') + '</dd></dl>' +
+      '<dl class="kv"><dt>계약 만료</dt><dd class="' + daysCls + '">' + esc(c.expiry || '–') + ' <small>' + daysLabel(d) + '</small></dd></dl>' +
+      '<dl class="kv"><dt>요금제</dt><dd>' + plan.name + ' · 기본 ' + num(plan.bw) + ' / ' + num(plan.color) + '</dd></dl>' +
+      '<dl class="kv"><dt>월 기본료</dt><dd>' + won(c.rent) + '</dd></dl>' +
+      '</section>' +
+
+      '<section class="drawer-sec"><h4>최근 3개월 사용매수 (흑+컬러)</h4>' + chart + '</section>' +
+
+      '<section class="drawer-sec"><h4>소모품 상태</h4>' +
+      supplyRow('NPG-71 블랙 토너', c.toner.k) +
+      supplyRow('드럼 유닛 수명', c.toner.drum) +
+      supplyRow('WT-202 폐토너통', c.toner.waste) +
+      '<p class="calc-note">15% 이하이면 방문 전 교체 부품을 챙기세요.</p>' +
+      '</section>' +
+
+      '<section class="drawer-sec"><h4>메모</h4>' +
+      '<div class="memo-box"><label class="sr-only" for="drawerMemo">거래처 메모</label>' +
+      '<textarea id="drawerMemo" placeholder="현장 특이사항 · 방문 약속 · 재계약 조건 등">' + esc(c.memo) + '</textarea>' +
+      '<button type="button" class="btn btn-ghost" id="drawerMemoSave">메모 저장</button></div>' +
+      '</section>' +
+
+      '<section class="drawer-sec"><h4>거래처 관리</h4>' +
+      '<div class="drawer-actions">' +
+      '<button type="button" class="btn btn-ghost" id="drawerEditClient">거래처 정보 수정</button>' +
+      '<button type="button" class="btn btn-danger-ghost" id="drawerDeleteClient">거래처 삭제</button>' +
+      '</div></section>';
+
+    $('#drawerInner').innerHTML = html;
+    $('#drawerClose').addEventListener('click', closeDrawer);
+    $('#drawerMemoSave').addEventListener('click', function () {
+      var memo = $('#drawerMemo').value;
+      var btn = this;
+      btn.disabled = true;
+      api('PUT', '/api/clients/' + encodeURIComponent(id), { json: { memo: memo } })
+        .then(function (res) {
+          if (res && res.client) {
+            var updated = mapClient(res.client);
+            updated.counterRows = c.counterRows;
+            updateLocalClient(updated);
+          }
+          renderTable();
+          renderFilters();
+          if (state.drawerId === id) renderDrawer(id);
+          toast('메모를 저장했습니다');
+        })
+        .catch(function (err) {
+          btn.disabled = false;
+          toast('메모 저장 실패: ' + err.message);
+        });
+    });
+    $('#drawerEditClient').addEventListener('click', function () { openClientModal(id); });
+    $('#drawerDeleteClient').addEventListener('click', function () {
+      confirmModal('거래처 삭제', '<b>' + esc(c.name) + '</b> 거래처와 이 거래처의 카운터·운영 기록을 모두 삭제합니다. 되돌릴 수 없습니다.', '삭제', function () {
+        api('DELETE', '/api/clients/' + encodeURIComponent(id)).then(function () {
+          closeModal();
+          closeDrawer();
+          return loadAll().then(function () { renderAll(); toast(c.name + ' 거래처를 삭제했습니다'); });
+        }).catch(function (err) { toast('삭제 실패: ' + err.message); });
+      });
+    });
+  }
+
+  function openDrawer(id) {
+    state.drawerId = id;
+    renderDrawer(id);
+    $('#drawer').hidden = false;
+    $('#drawerScrim').hidden = false;
+    document.body.style.overflow = 'hidden';
+    var closeBtn = $('#drawerClose');
+    if (closeBtn) closeBtn.focus({ preventScroll: true });
+  }
+  function closeDrawer() {
+    state.drawerId = null;
+    $('#drawer').hidden = true;
+    $('#drawerScrim').hidden = true;
+    document.body.style.overflow = (typeof $('#modalWrap') !== 'undefined' && $('#modalWrap') && !$('#modalWrap').hidden) ? 'hidden' : '';
+  }
+
+  /* =========================================================
+     모달
+     ========================================================= */
+  var modalCleanup = null;
+  function openModal(opts) {
+    $('#modalTitle').textContent = opts.title;
+    $('#modalBody').innerHTML = opts.body || '';
+    $('#modalFoot').innerHTML = opts.foot || '';
+    $('#modalWrap').hidden = false;
+    document.body.style.overflow = 'hidden';
+    var first = $('#modalBody input, #modalBody select, #modalBody textarea');
+    if (first) setTimeout(function () { first.focus(); }, 30);
+    if (typeof opts.onMount === 'function') opts.onMount();
+    modalCleanup = opts.onClose || null;
+  }
+  function closeModal() {
+    $('#modalWrap').hidden = true;
+    if (!$('#drawer') || $('#drawer').hidden) document.body.style.overflow = '';
+    $('#modalBody').innerHTML = '';
+    $('#modalFoot').innerHTML = '';
+    if (modalCleanup) { var fn = modalCleanup; modalCleanup = null; fn(); }
+  }
+
+  function confirmModal(title, message, confirmLabel, onConfirm) {
+    openModal({
+      title: title,
+      body: '<p class="confirm-msg">' + message + '</p>',
+      foot: '<button type="button" class="btn btn-ghost" data-close>취소</button>' +
+        '<button type="button" class="btn btn-danger" id="confirmOk">' + esc(confirmLabel) + '</button>',
+      onMount: function () {
+        $('#confirmOk').addEventListener('click', function () { onConfirm(); });
+      }
+    });
+  }
+
+  function modelOptions(sel) {
+    return Object.keys(MODELS).map(function (k) {
+      return '<option value="' + k + '"' + (k === sel ? ' selected' : '') + '>' + MODELS[k].full + '</option>';
+    }).join('');
+  }
+
+  function openClientModal(id) {
+    var existing = id ? clientById(id) : null;
+    var isEdit = !!existing;
+    var c = existing || {};
+    var planKey = c.plan || 'basic';
+    var modelKey = c.model || 'c5560i';
+
+    var body = '' +
+      '<div class="mrow">' +
+      '<div class="mfield"><label for="ncName">거래처명 <em>*</em></label><input id="ncName" type="text" value="' + esc(c.name || '') + '" placeholder="예: (주)빛가람태양광"></div>' +
+      '<div class="mfield"><label for="ncRegion">지역</label><input id="ncRegion" type="text" value="' + esc(c.region || '') + '" placeholder="예: 광주 광산구 쌍암동"></div>' +
+      '</div>' +
+      '<div class="mrow">' +
+      '<div class="mfield"><label for="ncModel">기종</label><select id="ncModel">' + modelOptions(modelKey) + '</select></div>' +
+      '<div class="mfield"><label for="ncPlan">요금제</label><select id="ncPlan">' +
+      Object.keys(PLANS).map(function (k) {
+        return '<option value="' + k + '"' + (k === planKey ? ' selected' : '') + '>' + PLANS[k].name + ' (흑백 ' + num(PLANS[k].bw) + ' · 컬러 ' + num(PLANS[k].color) + ')</option>';
+      }).join('') + '</select></div>' +
+      '</div>' +
+      '<div class="mrow">' +
+      '<div class="mfield"><label for="ncRent">월 기본료 (VAT 별도)</label><input id="ncRent" type="number" min="0" step="1000" value="' + (isEdit ? c.rent : PRICING[modelKey][planKey]) + '"></div>' +
+      '<div class="mfield"><label for="ncService">방문·유지비 (월)</label><input id="ncService" type="number" min="0" step="1000" value="' + (isEdit ? c.service : 15000) + '"></div>' +
+      '</div>' +
+      '<div class="mrow">' +
+      '<div class="mfield"><label for="ncBasicBw">기본매수 · 흑백</label><input id="ncBasicBw" type="number" min="0" step="100" value="' + (isEdit ? c.base_bw : PLANS[planKey].bw) + '"></div>' +
+      '<div class="mfield"><label for="ncBasicColor">기본매수 · 컬러</label><input id="ncBasicColor" type="number" min="0" step="10" value="' + (isEdit ? c.base_color : PLANS[planKey].color) + '"></div>' +
+      '</div>' +
+      '<div class="mrow">' +
+      '<div class="mfield"><label for="ncOverBw">초과 단가 · 흑백 (원/장)</label><input id="ncOverBw" type="number" min="0" step="1" value="' + (isEdit ? c.over_rate_bw : OVER_BW) + '"></div>' +
+      '<div class="mfield"><label for="ncOverColor">초과 단가 · 컬러 (원/장)</label><input id="ncOverColor" type="number" min="0" step="10" value="' + (isEdit ? c.over_rate_color : OVER_COLOR) + '"></div>' +
+      '</div>' +
+      '<div class="mrow">' +
+      '<div class="mfield"><label for="ncDate">설치일</label><input id="ncDate" type="date" value="' + esc(c.installed || '2026-12-17') + '"></div>' +
+      '<div class="mfield"><label for="ncExpiry">계약 만료</label><input id="ncExpiry" type="date" value="' + esc(c.expiry || '2029-12-16') + '"></div>' +
+      '</div>' +
+      '<div class="mrow">' +
+      '<div class="mfield"><label for="ncContact">담당자</label><input id="ncContact" type="text" value="' + esc(c.contact || '') + '" placeholder="예: 이정은 원장"></div>' +
+      '<div class="mfield"><label for="ncPhone">연락처</label><input id="ncPhone" type="tel" value="' + esc(c.phone || '') + '" placeholder="062-000-0000"></div>' +
+      '</div>' +
+      '<div class="mfield"><label for="ncSerial">관리번호</label><input id="ncSerial" type="text" value="' + esc(c.serial || '') + '" placeholder="예: CP-26-001"></div>' +
+      (isEdit ? '' :
+        '<div class="mrow">' +
+        '<div class="mfield"><label for="ncPrevBw">전월 카운터 · 흑백 <em>*</em></label><input id="ncPrevBw" type="number" min="0" step="1" placeholder="예: 214500"><span class="hint">기기 패널의 누적 카운터</span></div>' +
+        '<div class="mfield"><label for="ncPrevColor">전월 카운터 · 컬러 <em>*</em></label><input id="ncPrevColor" type="number" min="0" step="1" placeholder="예: 22140"></div>' +
+        '</div>') +
+      '<div class="mfield"><label for="ncMemo">메모</label><textarea id="ncMemo" placeholder="설치 위치 · 방문 약속 등">' + esc(c.memo || '') + '</textarea></div>' +
+      '<p class="m-error" id="ncErr"></p>';
+
+    openModal({
+      title: isEdit ? '거래처 정보 수정' : '거래처 추가',
+      body: body,
+      foot: '<span class="m-note">' + (isEdit ? '수정하면 D1에 바로 저장됩니다.' : '저장하면 이번 달 표에 <b>미입력</b> 상태로 들어갑니다.') + '</span>' +
+        '<button type="button" class="btn btn-ghost" data-close>취소</button>' +
+        '<button type="button" class="btn btn-primary" id="ncSave">' + (isEdit ? '수정 저장' : '거래처 저장') + '</button>',
+      onMount: function () {
+        $('#ncPlan').addEventListener('change', function () {
+          var p = this.value;
+          $('#ncBasicBw').value = PLANS[p].bw;
+          $('#ncBasicColor').value = PLANS[p].color;
+          if (!isEdit) $('#ncRent').value = PRICING[$('#ncModel').value][p];
+        });
+        $('#ncModel').addEventListener('change', function () {
+          if (!isEdit) $('#ncRent').value = PRICING[this.value][$('#ncPlan').value];
+        });
+
+        $('#ncSave').addEventListener('click', function () {
+          var btn = this;
+          var name = $('#ncName').value.trim();
+          var err = $('#ncErr');
+          if (!name) { err.textContent = '거래처명을 입력해 주세요.'; $('#ncName').focus(); return; }
+          var payload = {
+            name: name,
+            area: $('#ncRegion').value.trim(),
+            model: $('#ncModel').value,
+            plan: $('#ncPlan').value,
+            base_fee: parseInt($('#ncRent').value, 10) || 0,
+            basic_bw: parseInt($('#ncBasicBw').value, 10) || 0,
+            basic_color: parseInt($('#ncBasicColor').value, 10) || 0,
+            over_bw: parseInt($('#ncOverBw').value, 10) || 0,
+            over_color: parseInt($('#ncOverColor').value, 10) || 0,
+            service_cost: parseInt($('#ncService').value, 10) || 0,
+            installed_at: $('#ncDate').value || '',
+            expires_at: $('#ncExpiry').value || '',
+            contact: $('#ncContact').value.trim(),
+            phone: $('#ncPhone').value.trim(),
+            serial_no: $('#ncSerial').value.trim(),
+            memo: $('#ncMemo').value.trim()
+          };
+          if (!isEdit) {
+            var prevBw = parseInt($('#ncPrevBw').value, 10);
+            var prevColor = parseInt($('#ncPrevColor').value, 10);
+            if (isNaN(prevBw) || isNaN(prevColor)) {
+              err.textContent = '전월 카운터(흑백·컬러)를 숫자로 입력해 주세요.';
+              (isNaN(prevBw) ? $('#ncPrevBw') : $('#ncPrevColor')).focus();
+              return;
+            }
+            payload.prev_bw = prevBw;
+            payload.prev_color = prevColor;
+            payload.start_bw = prevBw;
+            payload.start_color = prevColor;
+            payload.month = monthClosed(state.month) ? kstMonth() : state.month;
+          }
+          btn.disabled = true;
+          var req = isEdit
+            ? api('PUT', '/api/clients/' + encodeURIComponent(existing.id), { json: payload })
+            : api('POST', '/api/clients', { json: payload });
+          req.then(function () {
+            closeModal();
+            return loadAll().then(function () {
+              renderAll();
+              if (isEdit && state.drawerId === existing.id) renderDrawer(existing.id);
+              toast(isEdit ? (name + ' 거래처 정보를 수정했습니다') : (name + ' 거래처를 추가했습니다 · 이번 달 카운터를 입력해 주세요'));
+            });
+          }).catch(function (e2) {
+            btn.disabled = false;
+            err.textContent = e2.message || '저장에 실패했습니다.';
+          });
+        });
+      }
+    });
+  }
+
+  function openCsv() {
+    var sample = '거래처명,기종,요금제,기본료,전월흑백,전월컬러,담당자,연락처\n' +
+      '첨단제일약국,DX C5760i,인기,140000,84200,6100,김약사,062-970-1122\n' +
+      '수완영어학원,C5560i,기본,110000,152800,18400,박원장,062-955-3300\n' +
+      '평동물류센터,C5550i,기본,100000,60400,5200,이과장,062-941-7700';
+    var body = '' +
+      '<p class="csv-help">구글 시트에서 <b>파일 → 다운로드 → CSV</b>로 받은 내용을 그대로 붙여넣으세요. 첫 줄이 머리글이면 자동으로 건너뜁니다.<br>' +
+      '순서: <code>거래처명, 기종, 요금제, 기본료, 전월흑백, 전월컬러, 담당자, 연락처</code></p>' +
+      '<div class="mfield"><label for="csvInput">CSV 붙여넣기</label>' +
+      '<textarea id="csvInput" rows="7" spellcheck="false" style="min-height:132px; font-family:var(--mono); font-size:11.5px">' + esc(sample) + '</textarea></div>' +
+      '<div class="csv-preview" id="csvPreview"></div>' +
+      '<p class="m-error" id="csvErr"></p>' +
+      '<p class="csv-help">※ 가져온 행은 서버(D1)에 <b>거래처 + 이번 달 카운터(전월 값)</b>로 저장됩니다.</p>';
+
+    openModal({
+      title: '구글 시트(CSV) 가져오기',
+      body: body,
+      foot: '<span class="m-note" id="csvCount">0행 인식</span>' +
+        '<button type="button" class="btn btn-ghost" data-close>취소</button>' +
+        '<button type="button" class="btn btn-primary" id="csvImport" disabled>가져오기</button>',
+      onMount: function () {
+        var parsed = [];
+        function parse() {
+          var text = $('#csvInput').value.replace(/\r/g, '');
+          var lines = text.split('\n').filter(function (l) { return l.trim() !== ''; });
+          parsed = [];
+          var errs = [];
+          lines.forEach(function (line, idx) {
+            var cells = line.split(',').map(function (s) { return s.trim().replace(/^"|"$/g, ''); });
+            if (idx === 0 && /거래처|name/i.test(cells[0])) return;
+            if (cells.length < 2) { errs.push(idx + 1 + '행: 열이 부족합니다'); return; }
+            var modelKey = Object.keys(MODELS).filter(function (k) {
+              return MODELS[k].label.toLowerCase().replace(/\s/g, '') === (cells[1] || '').toLowerCase().replace(/\s/g, '') ||
+                MODELS[k].full.toLowerCase().replace(/\s/g, '') === (cells[1] || '').toLowerCase().replace(/\s/g, '');
+            })[0];
+            var planKey = cells[2] && /인기/.test(cells[2]) ? 'popular' : cells[2] && /비즈/.test(cells[2]) ? 'biz' : 'basic';
+            if (!cells[0]) { errs.push(idx + 1 + '행: 거래처명 없음'); return; }
+            parsed.push({
+              name: cells[0],
+              model: modelKey || 'c5560i',
+              modelRaw: cells[1] || 'C5560i',
+              plan: planKey,
+              rent: parseInt(cells[3], 10) || PRICING[modelKey || 'c5560i'][planKey],
+              prevBw: parseInt(cells[4], 10) || 0,
+              prevColor: parseInt(cells[5], 10) || 0,
+              contact: cells[6] || '담당자 미기재',
+              phone: cells[7] || '010-0000-0000'
+            });
+          });
+          $('#csvCount').textContent = parsed.length + '행 인식';
+          $('#csvImport').disabled = parsed.length === 0;
+          $('#csvErr').textContent = errs.length ? errs.slice(0, 3).join(' · ') : '';
+          $('#csvPreview').innerHTML = parsed.length ? '<table><thead><tr><th>거래처명</th><th>기종</th><th>요금제</th><th>기본료</th><th>전월 흑/컬러</th></tr></thead><tbody>' +
+            parsed.slice(0, 5).map(function (p) {
+              return '<tr><td>' + esc(p.name) + '</td><td>' + esc(MODELS[p.model].label) + '</td><td>' + PLANS[p.plan].name +
+                '</td><td>' + num(p.rent) + '</td><td>' + num(p.prevBw) + ' / ' + num(p.prevColor) + '</td></tr>';
+            }).join('') + '</tbody></table>' : '<p class="table-empty" style="padding:16px">붙여넣으면 미리보기가 나옵니다.</p>';
+        }
+        $('#csvInput').addEventListener('input', debounce(parse, 160));
+        parse();
+        $('#csvImport').addEventListener('click', function () {
+          var btn = this;
+          btn.disabled = true;
+          btn.textContent = '가져오는 중…';
+          var targetMonth = monthClosed(state.month) ? kstMonth() : state.month;
+          var created = 0, failed = 0;
+          var chain = Promise.resolve();
+          parsed.forEach(function (p) {
+            chain = chain.then(function () {
+              return api('POST', '/api/clients', {
+                json: {
+                  name: p.name,
+                  area: 'CSV 가져옴',
+                  model: p.model,
+                  plan: p.plan,
+                  base_fee: p.rent,
+                  basic_bw: PLANS[p.plan].bw,
+                  basic_color: PLANS[p.plan].color,
+                  contact: p.contact,
+                  phone: p.phone,
+                  memo: 'CSV로 가져온 거래처',
+                  service_cost: 15000,
+                  prev_bw: p.prevBw,
+                  prev_color: p.prevColor,
+                  start_bw: p.prevBw,
+                  start_color: p.prevColor,
+                  month: targetMonth
+                }
+              }).then(function () { created++; }).catch(function (e2) {
+                if (e2 && e2.status === 401) throw e2;
+                failed++;
+              });
+            });
+          });
+          chain.then(function () {
+            closeModal();
+            return loadAll().then(function () {
+              renderAll();
+              toast(created + '개 거래처를 가져왔습니다' + (failed ? ' · ' + failed + '개 실패' : '') + ' · 미입력 상태로 추가');
+            });
+          }).catch(function (e2) {
+            btn.disabled = false;
+            btn.textContent = '가져오기';
+            $('#csvErr').textContent = e2.message || '가져오기에 실패했습니다.';
+          });
+        });
+      }
+    });
+  }
+
+  function openAddDoc() {
+    var body = '' +
+      '<div class="mfield"><label for="ndTitle">자료명 <em>*</em></label><input id="ndTitle" type="text" placeholder="예: DX C5760i 설치 체크리스트"></div>' +
+      '<div class="mrow">' +
+      '<div class="mfield"><label for="ndCat">분류</label><select id="ndCat">' +
+      Object.keys(DOC_CATS).filter(function (k) { return k !== 'all'; }).map(function (k) {
+        return '<option value="' + k + '">' + DOC_CATS[k].label + '</option>';
+      }).join('') + '</select></div>' +
+      '<div class="mfield"><label for="ndModel">기종</label><select id="ndModel">' +
+      ['4기종 공통', 'C5550i', 'C5560i', 'DX C5750i', 'DX C5760i'].map(function (m) {
+        return '<option>' + m + '</option>';
+      }).join('') + '</select></div>' +
+      '</div>' +
+      '<div class="mrow">' +
+      '<div class="mfield"><label for="ndVersion">버전 (선택)</label><input id="ndVersion" type="text" placeholder="예: v3 · 2026-12"></div>' +
+      '<div class="mfield"><label for="ndFile">파일 업로드</label><input id="ndFile" type="file"><span class="hint">파일당 최대 100MB · Cloudflare R2 저장</span></div>' +
+      '</div>' +
+      '<div class="mfield"><label for="ndUrl">또는 외부 링크 URL (선택)</label><input id="ndUrl" type="url" placeholder="https://forms.gle/… · 파일 대신 링크로 등록"></div>' +
+      '<div class="mfield"><label for="ndDesc">설명</label><textarea id="ndDesc" placeholder="누구에게 어떤 때 보내는 자료인지 적어 두면 찾기 쉽습니다."></textarea></div>' +
+      '<p class="m-error" id="ndErr"></p>';
+
+    openModal({
+      title: '자료 등록',
+      body: body,
+      foot: '<span class="m-note">등록한 자료는 목록 맨 앞에 표시됩니다.</span>' +
+        '<button type="button" class="btn btn-ghost" data-close>취소</button>' +
+        '<button type="button" class="btn btn-primary" id="ndSave">자료 저장</button>',
+      onMount: function () {
+        $('#ndSave').addEventListener('click', function () {
+          var btn = this;
+          var title = $('#ndTitle').value.trim();
+          var err = $('#ndErr');
+          if (!title) { err.textContent = '자료명을 입력해 주세요.'; $('#ndTitle').focus(); return; }
+          var file = $('#ndFile').files && $('#ndFile').files[0];
+          var url = $('#ndUrl').value.trim();
+          if (!file && !url) { err.textContent = '파일을 선택하거나 외부 링크 URL을 입력해 주세요.'; return; }
+          if (!file && url && !/^https?:\/\//i.test(url)) { err.textContent = '외부 링크는 http:// 또는 https:// 로 시작해야 합니다.'; return; }
+          btn.disabled = true;
+          btn.textContent = file ? '업로드 중…' : '저장 중…';
+          err.textContent = '';
+          var p;
+          if (file) {
+            if (file.size > 100 * 1024 * 1024) {
+              err.textContent = '파일당 최대 100MB까지 업로드할 수 있습니다.';
+              btn.disabled = false; btn.textContent = '자료 저장';
+              return;
+            }
+            var fd = new FormData();
+            fd.append('title', title);
+            fd.append('category', $('#ndCat').value);
+            fd.append('model', $('#ndModel').value);
+            fd.append('version', $('#ndVersion').value.trim());
+            fd.append('description', $('#ndDesc').value.trim());
+            fd.append('file', file);
+            p = apiUpload(fd);
+          } else {
+            p = api('POST', '/api/archive', {
+              json: {
+                title: title,
+                category: $('#ndCat').value,
+                model: $('#ndModel').value,
+                version: $('#ndVersion').value.trim(),
+                description: $('#ndDesc').value.trim(),
+                external_url: url
+              }
+            });
+          }
+          p.then(function (res) {
+            closeModal();
+            state.justAddedDocId = res.item && res.item.id;
+            return loadAll().then(function () {
+              renderAll();
+              toast('자료를 등록했습니다');
+            });
+          }).catch(function (e2) {
+            btn.disabled = false;
+            btn.textContent = '자료 저장';
+            err.textContent = e2.message || '등록에 실패했습니다.';
+          });
+        });
+      }
+    });
+  }
+
+  /* ---------------- CSV 내보내기 ---------------- */
+  function exportCsv() {
+    var rows = filteredRows();
+    var head = ['거래처명', '기종', '지역', '요금제', '기본료', '기본매수흑', '기본매수컬러',
+      '전월카운터흑', '전월카운터컬러', '당월카운터흑', '당월카운터컬러', '사용흑', '사용컬러', '초과요금', '청구합계', '상태'];
+    var lines = [head.join(',')];
+    rows.forEach(function (c) {
+      var r = calcRow(c, state.month);
+      lines.push([
+        '"' + c.name.replace(/"/g, '""') + '"', MODELS[c.model].label, '"' + c.region + '"', planOf(c).name,
+        c.rent, planOf(c).bw, planOf(c).color,
+        r.prevCounter.bw, r.prevCounter.color,
+        r.counter ? r.counter.bw : '', r.counter ? r.counter.color : '',
+        r.used.bw, r.used.color, r.overFee, r.total, r.done ? '완료' : '미입력'
+      ].join(','));
+    });
+    var blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = '카피온-카운터-' + state.month + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+    toast(rows.length + '행을 CSV로 내려받았습니다');
+  }
+
+  /* ---------------- 전체 렌더 ---------------- */
+  function renderAll() {
+    renderMonthSelect();
+    renderKpis();
+    renderAlerts();
+    renderFilters();
+    renderTable();
+    renderDocCats();
+    renderDocs();
+    renderUsage();
+    renderRemote();
+    renderLogs();
+    if (state.tab === 'erp') renderErp();
+  }
+
+  /* =========================================================
+     이벤트
+     ========================================================= */
+  function bind() {
+    /* 로그인 */
+    $('#gateForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      doLogin($('#gatePw').value);
+    });
+    $('#pwToggle').addEventListener('click', function () {
+      var inp = $('#gatePw');
+      var show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      this.setAttribute('aria-pressed', show ? 'true' : 'false');
+      this.setAttribute('aria-label', show ? '비밀번호 숨기기' : '비밀번호 보기');
+      inp.focus();
+    });
+    $('#logoutBtn').addEventListener('click', function () {
+      token = '';
+      try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+      closeDrawer();
+      state.clients = []; state.clientsById = {}; state.counters = {}; state.months = [];
+      state.archive = []; state.logs = []; state.usage = null; state.month = null;
+      state.drawerId = null; state.justAddedDocId = null;
+      showGate('');
+      toast('로그아웃했습니다');
+    });
+    $('#brandHome').addEventListener('click', function (e) {
+      e.preventDefault();
+      setTab('counter');
+    });
+
+    /* 탭 */
+    $$('.tab').forEach(function (btn) {
+      btn.addEventListener('click', function () { setTab(this.getAttribute('data-tab')); });
+      btn.addEventListener('keydown', function (e) {
+        var tabs = $$('.tab');
+        var i = tabs.indexOf(this);
+        var next = null;
+        if (e.key === 'ArrowRight') next = tabs[(i + 1) % tabs.length];
+        if (e.key === 'ArrowLeft') next = tabs[(i - 1 + tabs.length) % tabs.length];
+        if (e.key === 'Home') next = tabs[0];
+        if (e.key === 'End') next = tabs[tabs.length - 1];
+        if (next) {
+          e.preventDefault();
+          next.focus();
+          setTab(next.getAttribute('data-tab'));
+        }
+      });
+    });
+
+    /* 월 선택 */
+    $('#monthSelect').addEventListener('change', function () {
+      state.month = this.value;
+      state.page = 1;
+      renderMonthSelect();
+      renderKpis();
+      renderAlerts();
+      renderFilters();
+      renderTable();
+      updateChips();
+      if (state.tab === 'erp') renderErp();
+      if (state.drawerId) renderDrawer(state.drawerId);
+      toast(monthLabel(state.month) + (monthClosed(state.month) ? ' · 마감된 달 (읽기 전용)' : ' · 검침 진행'));
+    });
+
+    /* 검색 */
+    $('#counterSearch').addEventListener('input', debounce(function () {
+      state.q = this.value;
+      state.page = 1;
+      renderTable();
+    }, 180));
+
+    /* 클릭 위임 */
+    document.addEventListener('click', function (e) {
+      var chip = e.target.closest('[data-status]');
+      if (chip) {
+        state.status = chip.getAttribute('data-status');
+        state.page = 1;
+        renderFilters();
+        renderTable();
+        return;
+      }
+      var mchip = e.target.closest('[data-model]');
+      if (mchip) {
+        state.model = mchip.getAttribute('data-model');
+        state.page = 1;
+        renderFilters();
+        renderTable();
+        return;
+      }
+      var fbtn = e.target.closest('[data-filter]');
+      if (fbtn) {
+        state.status = fbtn.getAttribute('data-filter');
+        state.page = 1;
+        renderFilters();
+        renderTable();
+        var panel = $('#panel-counter');
+        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      var pg = e.target.closest('[data-page]');
+      if (pg) {
+        var p = parseInt(pg.getAttribute('data-page'), 10);
+        if (!isNaN(p)) {
+          state.page = p;
+          renderTable();
+          var wrap = $('#counterTableWrap');
+          if (wrap) wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return;
+      }
+      var dName = e.target.closest('[data-drawer]');
+      if (dName) { openDrawer(dName.getAttribute('data-drawer')); return; }
+      var tbtn = e.target.closest('[data-toast]');
+      if (tbtn) { toast(tbtn.getAttribute('data-toast')); return; }
+      var closeBtn = e.target.closest('[data-close]');
+      if (closeBtn) { closeModal(); return; }
+      var docCat = e.target.closest('[data-doc-cat]');
+      if (docCat) {
+        state.docCat = docCat.getAttribute('data-doc-cat');
+        renderDocs();
+        return;
+      }
+      var docCopy = e.target.closest('[data-doc-copy]');
+      if (docCopy) {
+        var item = archiveById(docCopy.getAttribute('data-doc-copy'));
+        if (!item) return;
+        var link = docDownloadUrl(item);
+        if (!link) { toast('복사할 링크가 없습니다'); return; }
+        copyText(link, item.r2_key
+          ? '자료 다운로드 링크를 복사했습니다 · 문자·카카오톡에 붙여넣으세요'
+          : '외부 링크를 복사했습니다');
+        return;
+      }
+      var docDl = e.target.closest('[data-doc-dl]');
+      if (docDl) {
+        var item2 = archiveById(docDl.getAttribute('data-doc-dl'));
+        if (!item2) return;
+        var url = docDownloadUrl(item2);
+        if (!url) { toast('다운로드할 파일이 없습니다'); return; }
+        if (item2.r2_key) {
+          var a = document.createElement('a');
+          a.href = url;
+          a.rel = 'noopener';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        } else {
+          window.open(url, '_blank', 'noopener');
+        }
+        return;
+      }
+      var docDel = e.target.closest('[data-doc-del]');
+      if (docDel) {
+        var item3 = archiveById(docDel.getAttribute('data-doc-del'));
+        if (!item3) return;
+        confirmModal('자료 삭제', '<b>' + esc(item3.title) + '</b> 자료를 R2 저장소와 목록에서 삭제합니다. 되돌릴 수 없습니다.', '삭제', function () {
+          api('DELETE', '/api/archive/' + encodeURIComponent(item3.id)).then(function () {
+            closeModal();
+            if (state.justAddedDocId === item3.id) state.justAddedDocId = null;
+            return loadAll().then(function () { renderAll(); toast('자료를 삭제했습니다'); });
+          }).catch(function (err2) { toast('삭제 실패: ' + err2.message); });
+        });
+        return;
+      }
+      var logDel = e.target.closest('[data-log-del]');
+      if (logDel) {
+        var lid = logDel.getAttribute('data-log-del');
+        confirmModal('운영 기록 삭제', '이 운영 기록을 삭제합니다. 되돌릴 수 없습니다.', '삭제', function () {
+          api('DELETE', '/api/erp/logs/' + encodeURIComponent(lid)).then(function () {
+            closeModal();
+            return loadLogs();
+          }).then(function () {
+            renderLogs();
+            renderErp();
+            toast('운영 기록을 삭제했습니다');
+          }).catch(function (err3) { toast('삭제 실패: ' + err3.message); });
+        });
+        return;
+      }
+      var tool = e.target.closest('[data-tool]');
+      if (tool) {
+        state.remoteTool = tool.getAttribute('data-tool');
+        renderRemote();
+        return;
+      }
+    });
+
+    /* 카운터 입력 */
+    var counterPanel = $('#panel-counter');
+    counterPanel.addEventListener('input', onCounterInput);
+    counterPanel.addEventListener('change', function (e) {
+      if (e.target.classList && e.target.classList.contains('cur-in') && state.status === 'missing') {
+        renderTable();
+      }
+    });
+    counterPanel.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target.classList.contains('cur-in')) {
+        e.target.blur();
+      }
+    });
+
+    /* 버튼 */
+    $('#addClientBtn').addEventListener('click', function () { openClientModal(null); });
+    $('#csvBtn').addEventListener('click', openCsv);
+    $('#exportBtn').addEventListener('click', exportCsv);
+    $('#addDocBtn').addEventListener('click', openAddDoc);
+    $('#docSearch').addEventListener('input', debounce(function () {
+      state.docQ = this.value;
+      renderDocs();
+    }, 160));
+
+    /* ERP 운영 기록 */
+    $('#logClient').addEventListener('change', function () { state.logClientId = this.value; });
+    $('#logForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var clientId = $('#logClient').value;
+      var summaryText = $('#logSummary').value.trim();
+      var err = $('#logErr');
+      if (!clientId) { err.textContent = '거래처를 선택해 주세요.'; return; }
+      if (!summaryText) { err.textContent = '내용을 입력해 주세요.'; $('#logSummary').focus(); return; }
+      err.textContent = '';
+      var btn = $('#logAddBtn');
+      btn.disabled = true;
+      btn.textContent = '저장 중…';
+      api('POST', '/api/erp/logs', {
+        json: {
+          client_id: clientId,
+          kind: $('#logKind').value,
+          summary: summaryText,
+          cost: parseInt($('#logCost').value, 10) || 0
+        }
+      }).then(function () {
+        $('#logSummary').value = '';
+        $('#logCost').value = '';
+        return loadLogs();
+      }).then(function () {
+        renderLogs();
+        renderErp();
+        toast('운영 기록을 추가했습니다');
+      }).catch(function (e2) {
+        err.textContent = e2.message || '저장하지 못했습니다.';
+      }).then(function () {
+        btn.disabled = false;
+        btn.textContent = '기록 추가';
+      });
+    });
+
+    /* 원격지원 */
+    $('#remoteClient').addEventListener('change', function () {
+      state.remoteClientId = this.value;
+      renderRemote();
+    });
+    $('#remoteCode').addEventListener('input', function () {
+      $('#remoteMsg').textContent = remoteText();
+    });
+    $('#copyMsgBtn').addEventListener('click', function () {
+      copyText(remoteText(), '안내 문자를 복사했습니다 · 문자·카카오톡에 붙여넣으세요');
+    });
+    $('#smsBtn').addEventListener('click', function () {
+      var c = clientById(state.remoteClientId);
+      var phone = (c ? c.phone : '010-6822-9088').replace(/[^0-9]/g, '');
+      var url = 'sms:' + phone + '?body=' + encodeURIComponent(remoteText());
+      window.location.href = url;
+    });
+
+    /* 모달 / 드로어 닫기 */
+    $('#modalClose').addEventListener('click', closeModal);
+    $('#modalWrap').addEventListener('click', function (e) {
+      if (e.target === this) closeModal();
+    });
+    $('#drawerScrim').addEventListener('click', closeDrawer);
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        if (!$('#modalWrap').hidden) closeModal();
+        else if (!$('#drawer').hidden) closeDrawer();
+      }
+    });
+  }
+
+  /* ---------------- 시작 ---------------- */
+  function init() {
+    var d = new Date();
+    var days = ['일', '월', '화', '수', '목', '금', '토'];
+    $('#todayLabel').textContent = d.getFullYear() + '. ' + (d.getMonth() + 1) + '. ' + d.getDate() + ' (' + days[d.getDay()] + ')';
+    bind();
+    $('#app').hidden = true;
+    $('#gate').hidden = false;
+    if (token) {
+      setGateBusy(true);
+      loadAll().then(function () {
+        setGateBusy(false);
+        openApp(true);
+      }).catch(function (err) {
+        setGateBusy(false);
+        if (!err || err.status !== 401) {
+          showGate('서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.');
+        }
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
