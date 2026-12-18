@@ -45,6 +45,10 @@
     '기타': { label: '점검표·기타' }
   };
   var CAT_ORDER = { '드라이버': 1, '매뉴얼': 2, '양식': 3, '기타': 4 };
+  var MAX_DIRECT_BYTES = 2 * 1024 * 1024 * 1024;    /* 파일당 최대 2GB (R2 Presigned PUT 직접 업로드) */
+  var R2_LIMIT_BYTES = 9 * 1024 * 1024 * 1024;      /* 무료 10GB 한도 보호용 9GiB 하드캡 */
+  var CAP_MESSAGE = '무료 10GB 한도 보호를 위해 9GB 초과 업로드를 차단했습니다.';
+  var activeUploadXhr = null;
 
   var STOCK = [
     { code: 'NPG-71 K', name: '토너 블랙', have: 6, need: 8, unit: '개' },
@@ -244,17 +248,63 @@
       });
   }
 
-  function apiUpload(formData) {
-    var headers = {};
-    if (token) headers['Authorization'] = 'Bearer ' + token;
-    return fetch(API_BASE + '/api/archive/upload', { method: 'POST', headers: headers, body: formData })
-      .then(function (res) { return parseApiResponse(res, '/api/archive/upload'); })
-      .catch(function (err) {
-        if (!err || !err.status) {
-          throw new Error('서버에 연결할 수 없습니다. 네트워크를 확인해 주세요.');
+  /* R2 직접 업로드: Presigned PUT URL로 브라우저가 Cloudflare R2에 바로 전송 (Worker 100MB 제한 우회) */
+  function xhrPutToR2(url, file, contentType, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      activeUploadXhr = xhr;
+      function done() { if (activeUploadXhr === xhr) activeUploadXhr = null; }
+      xhr.open('PUT', url, true);
+      xhr.setRequestHeader('Content-Type', contentType);
+      xhr.upload.onprogress = function (e) {
+        if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
+      };
+      xhr.onload = function () {
+        done();
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (onProgress) onProgress(file.size, file.size);
+          resolve(xhr.status);
+          return;
         }
-        throw err;
+        var msg = 'R2 업로드에 실패했습니다 (' + xhr.status + ').';
+        if (xhr.status === 403) msg = '업로드 URL 서명이 만료되었거나 올바르지 않습니다. 다시 시도해 주세요.';
+        if (xhr.status === 400) msg = 'R2 업로드 요청이 올바르지 않습니다. 파일을 다시 선택해 주세요.';
+        reject(new Error(msg));
+      };
+      xhr.onerror = function () {
+        done();
+        reject(new Error('R2 저장소에 연결할 수 없습니다. 네트워크를 확인해 주세요.'));
+      };
+      xhr.onabort = function () {
+        done();
+        reject(new Error('업로드가 취소되었습니다.'));
+      };
+      xhr.send(file);
+    });
+  }
+
+  function uploadDirectToR2(file, meta, onProgress, onStage) {
+    var contentType = file.type || 'application/octet-stream';
+    return api('POST', '/api/archive/presign', {
+      json: { filename: file.name, size: file.size, content_type: contentType }
+    }).then(function (pre) {
+      if (onStage) onStage('R2 저장소로 직접 업로드 중… (' + fmtBytes(file.size) + ')');
+      return xhrPutToR2(pre.upload_url, file, pre.content_type || contentType, onProgress).then(function () {
+        if (onStage) onStage('업로드 확인 후 자료실에 등록하는 중…');
+        return api('POST', '/api/archive/complete', {
+          json: {
+            upload_id: pre.upload_id,
+            r2_key: pre.r2_key,
+            title: meta.title,
+            category: meta.category,
+            model: meta.model,
+            version: meta.version,
+            description: meta.description,
+            content_type: pre.content_type || contentType
+          }
+        });
       });
+    });
   }
 
   function loadAll() {
@@ -983,7 +1033,7 @@
       fill.className = pct >= 95 ? 'is-crit' : pct >= 80 ? 'is-warn' : '';
     }
     var sub = $('#usageSub');
-    if (sub) sub.textContent = '파일 ' + num(u.file_count || 0) + '개 · Cloudflare R2 무료 10GB 중 9GB(90%)에서 업로드 자동 차단';
+    if (sub) sub.textContent = '파일 ' + num(u.file_count || 0) + '개 · 파일당 최대 2GB · 누적 9GB(무료 10GB의 90%)에서 업로드 자동 차단';
     $('#tabNumArchive').textContent = state.archive.length;
   }
 
@@ -1377,6 +1427,10 @@
     modalCleanup = opts.onClose || null;
   }
   function closeModal() {
+    if (activeUploadXhr) {
+      try { activeUploadXhr.abort(); } catch (e) { /* ignore */ }
+      activeUploadXhr = null;
+    }
     $('#modalWrap').hidden = true;
     if (!$('#drawer') || $('#drawer').hidden) document.body.style.overflow = '';
     $('#modalBody').innerHTML = '';
@@ -1649,10 +1703,14 @@
       '</div>' +
       '<div class="mrow">' +
       '<div class="mfield"><label for="ndVersion">버전 (선택)</label><input id="ndVersion" type="text" placeholder="예: v3 · 2026-12"></div>' +
-      '<div class="mfield"><label for="ndFile">파일 업로드</label><input id="ndFile" type="file"><span class="hint">파일당 최대 100MB · Cloudflare R2 저장</span></div>' +
+      '<div class="mfield"><label for="ndFile">파일 업로드</label><input id="ndFile" type="file"><span class="hint">파일당 최대 2GB · R2 직접 업로드 · 누적 9GB 자동 차단</span></div>' +
       '</div>' +
       '<div class="mfield"><label for="ndUrl">또는 외부 링크 URL (선택)</label><input id="ndUrl" type="url" placeholder="https://forms.gle/… · 파일 대신 링크로 등록"></div>' +
       '<div class="mfield"><label for="ndDesc">설명</label><textarea id="ndDesc" placeholder="누구에게 어떤 때 보내는 자료인지 적어 두면 찾기 쉽습니다."></textarea></div>' +
+      '<div class="up-progress" id="ndProgress" hidden>' +
+      '<div class="up-track"><i id="ndBar"></i></div><span class="up-pct" id="ndPct">0%</span>' +
+      '</div>' +
+      '<p class="up-stage" id="ndStage" hidden></p>' +
       '<p class="m-error" id="ndErr"></p>';
 
     openModal({
@@ -1676,19 +1734,37 @@
           err.textContent = '';
           var p;
           if (file) {
-            if (file.size > 100 * 1024 * 1024) {
-              err.textContent = '파일당 최대 100MB까지 업로드할 수 있습니다.';
+            if (file.size > MAX_DIRECT_BYTES) {
+              err.textContent = '파일당 최대 2GB까지 업로드할 수 있습니다.';
               btn.disabled = false; btn.textContent = '자료 저장';
               return;
             }
-            var fd = new FormData();
-            fd.append('title', title);
-            fd.append('category', $('#ndCat').value);
-            fd.append('model', $('#ndModel').value);
-            fd.append('version', $('#ndVersion').value.trim());
-            fd.append('description', $('#ndDesc').value.trim());
-            fd.append('file', file);
-            p = apiUpload(fd);
+            var u = state.usage;
+            if (u && ((Number(u.r2_bytes) || 0) + file.size > (Number(u.r2_limit_bytes) || R2_LIMIT_BYTES))) {
+              err.textContent = CAP_MESSAGE;
+              btn.disabled = false; btn.textContent = '자료 저장';
+              return;
+            }
+            var prog = $('#ndProgress');
+            var bar = $('#ndBar');
+            var pctEl = $('#ndPct');
+            var stageEl = $('#ndStage');
+            if (prog) prog.hidden = false;
+            if (stageEl) { stageEl.hidden = false; stageEl.textContent = '업로드 준비 중…'; }
+            p = uploadDirectToR2(file, {
+              title: title,
+              category: $('#ndCat').value,
+              model: $('#ndModel').value,
+              version: $('#ndVersion').value.trim(),
+              description: $('#ndDesc').value.trim()
+            }, function (loaded, total) {
+              var pct = total ? Math.min(100, Math.round(loaded / total * 100)) : 0;
+              if (bar) bar.style.width = pct + '%';
+              if (pctEl) pctEl.textContent = pct + '%';
+              btn.textContent = '업로드 중… ' + pct + '%';
+            }, function (stageText) {
+              if (stageEl) { stageEl.hidden = false; stageEl.textContent = stageText; }
+            });
           } else {
             p = api('POST', '/api/archive', {
               json: {
