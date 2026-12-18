@@ -49,6 +49,8 @@
   var R2_LIMIT_BYTES = 9 * 1024 * 1024 * 1024;      /* 무료 10GB 한도 보호용 9GiB 하드캡 */
   var CAP_MESSAGE = '무료 10GB 한도 보호를 위해 9GB 초과 업로드를 차단했습니다.';
   var activeUploadXhr = null;
+  var uploadBusy = false;   /* 자료실 파일 업로드(준비·전송·등록 확인) 진행 중 여부 */
+  var uploadSeq = 0;        /* 업로드 세대 번호 — 취소·닫기 때 증가시켜 지연 응답을 무시한다 */
 
   var STOCK = [
     { code: 'NPG-71 K', name: '토너 블랙', have: 6, need: 8, unit: '개' },
@@ -202,7 +204,7 @@
   function handleUnauthorized() {
     token = '';
     try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
-    try { closeModal(); } catch (e) { /* ignore */ }
+    try { closeModal(true); } catch (e) { /* ignore */ }
     try { closeDrawer(); } catch (e) { /* ignore */ }
     showGate('로그인이 만료되었습니다. 다시 로그인해 주세요.');
   }
@@ -283,13 +285,16 @@
     });
   }
 
-  function uploadDirectToR2(file, meta, onProgress, onStage) {
+  function uploadDirectToR2(file, meta, onProgress, onStage, isCancelled) {
     var contentType = file.type || 'application/octet-stream';
+    function cancelledError() { return new Error('업로드가 취소되었습니다.'); }
     return api('POST', '/api/archive/presign', {
       json: { filename: file.name, size: file.size, content_type: contentType }
     }).then(function (pre) {
+      if (isCancelled && isCancelled()) throw cancelledError();
       if (onStage) onStage('R2 저장소로 직접 업로드 중… (' + fmtBytes(file.size) + ')');
       return xhrPutToR2(pre.upload_url, file, pre.content_type || contentType, onProgress).then(function () {
+        if (isCancelled && isCancelled()) throw cancelledError();
         if (onStage) onStage('업로드 확인 후 자료실에 등록하는 중…');
         return api('POST', '/api/archive/complete', {
           json: {
@@ -1426,7 +1431,17 @@
     if (typeof opts.onMount === 'function') opts.onMount();
     modalCleanup = opts.onClose || null;
   }
-  function closeModal() {
+  function isUploadBusy() { return uploadBusy || !!activeUploadXhr; }
+  function requestCancelUpload() {
+    if (!isUploadBusy()) { closeModal(true); return; }
+    if (!window.confirm('업로드를 취소할까요?\n지금까지 전송한 내용은 저장되지 않습니다.')) return;
+    closeModal(true);
+  }
+  function closeModal(force) {
+    /* 업로드 중에는 확인을 거친 경우에만 닫는다 (배경 클릭·ESC는 호출부에서 차단) */
+    if (isUploadBusy() && !force) { requestCancelUpload(); return; }
+    uploadBusy = false;
+    uploadSeq++;
     if (activeUploadXhr) {
       try { activeUploadXhr.abort(); } catch (e) { /* ignore */ }
       activeUploadXhr = null;
@@ -1710,6 +1725,7 @@
       '<div class="up-progress" id="ndProgress" hidden>' +
       '<div class="up-track"><i id="ndBar"></i></div><span class="up-pct" id="ndPct">0%</span>' +
       '</div>' +
+      '<p class="up-guide" id="ndGuide" hidden>업로드가 끝날 때까지 창을 닫지 마세요. 창을 닫으려면 ‘업로드 취소’를 눌러 주세요.</p>' +
       '<p class="up-stage" id="ndStage" hidden></p>' +
       '<p class="m-error" id="ndErr"></p>';
 
@@ -1733,6 +1749,7 @@
           btn.textContent = file ? '업로드 중…' : '저장 중…';
           err.textContent = '';
           var p;
+          var mySeq = uploadSeq;
           if (file) {
             if (file.size > MAX_DIRECT_BYTES) {
               err.textContent = '파일당 최대 2GB까지 업로드할 수 있습니다.';
@@ -1749,7 +1766,17 @@
             var bar = $('#ndBar');
             var pctEl = $('#ndPct');
             var stageEl = $('#ndStage');
+            var guideEl = $('#ndGuide');
+            var cancelBtn = $('#modalFoot [data-close]');
+            mySeq = ++uploadSeq;
+            uploadBusy = true;
+            if (cancelBtn) {
+              cancelBtn.textContent = '업로드 취소';
+              cancelBtn.classList.remove('btn-ghost');
+              cancelBtn.classList.add('btn-danger-ghost');
+            }
             if (prog) prog.hidden = false;
+            if (guideEl) guideEl.hidden = false;
             if (stageEl) { stageEl.hidden = false; stageEl.textContent = '업로드 준비 중…'; }
             p = uploadDirectToR2(file, {
               title: title,
@@ -1764,7 +1791,7 @@
               btn.textContent = '업로드 중… ' + pct + '%';
             }, function (stageText) {
               if (stageEl) { stageEl.hidden = false; stageEl.textContent = stageText; }
-            });
+            }, function () { return mySeq !== uploadSeq; });
           } else {
             p = api('POST', '/api/archive', {
               json: {
@@ -1778,15 +1805,29 @@
             });
           }
           p.then(function (res) {
-            closeModal();
+            if (mySeq !== uploadSeq) return;   /* 취소된 업로드의 지연 응답 무시 */
+            uploadBusy = false;
+            closeModal(true);
             state.justAddedDocId = res.item && res.item.id;
             return loadAll().then(function () {
               renderAll();
               toast('자료를 등록했습니다');
+            }).catch(function (e3) {
+              toast('자료는 등록됐지만 목록을 불러오지 못했습니다: ' + (e3.message || ''));
             });
           }).catch(function (e2) {
+            if (mySeq !== uploadSeq) return;   /* 취소된 업로드의 지연 응답 무시 */
+            uploadBusy = false;
             btn.disabled = false;
             btn.textContent = '자료 저장';
+            if (cancelBtn) {
+              cancelBtn.textContent = '취소';
+              cancelBtn.classList.add('btn-ghost');
+              cancelBtn.classList.remove('btn-danger-ghost');
+            }
+            var g = $('#ndGuide'); if (g) g.hidden = true;
+            var pr = $('#ndProgress'); if (pr) pr.hidden = true;
+            var st = $('#ndStage'); if (st) st.hidden = true;
             err.textContent = e2.message || '등록에 실패했습니다.';
           });
         });
@@ -1954,7 +1995,10 @@
       var tbtn = e.target.closest('[data-toast]');
       if (tbtn) { toast(tbtn.getAttribute('data-toast')); return; }
       var closeBtn = e.target.closest('[data-close]');
-      if (closeBtn) { closeModal(); return; }
+      if (closeBtn) {
+        if (isUploadBusy()) requestCancelUpload(); else closeModal();
+        return;
+      }
       var docCat = e.target.closest('[data-doc-cat]');
       if (docCat) {
         state.docCat = docCat.getAttribute('data-doc-cat');
@@ -2105,15 +2149,22 @@
     });
 
     /* 모달 / 드로어 닫기 */
-    $('#modalClose').addEventListener('click', closeModal);
+    $('#modalClose').addEventListener('click', function () {
+      if (isUploadBusy()) { requestCancelUpload(); return; }
+      closeModal();
+    });
     $('#modalWrap').addEventListener('click', function (e) {
-      if (e.target === this) closeModal();
+      if (e.target !== this) return;
+      if (isUploadBusy()) { toast('업로드가 끝날 때까지 창을 닫을 수 없습니다'); return; }
+      closeModal();
     });
     $('#drawerScrim').addEventListener('click', closeDrawer);
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
-        if (!$('#modalWrap').hidden) closeModal();
-        else if (!$('#drawer').hidden) closeDrawer();
+        if (!$('#modalWrap').hidden) {
+          if (isUploadBusy()) { toast('업로드가 끝날 때까지 창을 닫을 수 없습니다'); return; }
+          closeModal();
+        } else if (!$('#drawer').hidden) closeDrawer();
       }
     });
   }
