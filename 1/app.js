@@ -45,7 +45,7 @@
     '기타': { label: '점검표·기타' }
   };
   var CAT_ORDER = { '드라이버': 1, '매뉴얼': 2, '양식': 3, '기타': 4 };
-  var MAX_DIRECT_BYTES = 2 * 1024 * 1024 * 1024;    /* 파일당 최대 2GB (R2 Presigned PUT 직접 업로드) */
+  var MAX_DIRECT_BYTES = Math.floor(4.9 * 1024 * 1024 * 1024);    /* 파일당 최대 4.9GB (4.9GiB = 5,261,334,937B, R2 Presigned PUT 직접 업로드) */
   var R2_LIMIT_BYTES = 9 * 1024 * 1024 * 1024;      /* 무료 10GB 한도 보호용 9GiB 하드캡 */
   var CAP_MESSAGE = '무료 10GB 한도 보호를 위해 9GB 초과 업로드를 차단했습니다.';
   var activeUploadXhr = null;
@@ -1038,7 +1038,7 @@
       fill.className = pct >= 95 ? 'is-crit' : pct >= 80 ? 'is-warn' : '';
     }
     var sub = $('#usageSub');
-    if (sub) sub.textContent = '파일 ' + num(u.file_count || 0) + '개 · 파일당 최대 2GB · 누적 9GB(무료 10GB의 90%)에서 업로드 자동 차단';
+    if (sub) sub.textContent = '파일 ' + num(u.file_count || 0) + '개 · 파일당 최대 4.9GB · 누적 9GB(무료 10GB의 90%)에서 업로드 자동 차단';
     $('#tabNumArchive').textContent = state.archive.length;
   }
 
@@ -1718,7 +1718,7 @@
       '</div>' +
       '<div class="mrow">' +
       '<div class="mfield"><label for="ndVersion">버전 (선택)</label><input id="ndVersion" type="text" placeholder="예: v3 · 2026-12"></div>' +
-      '<div class="mfield"><label for="ndFile">파일 업로드</label><input id="ndFile" type="file"><span class="hint">파일당 최대 2GB · R2 직접 업로드 · 누적 9GB 자동 차단</span></div>' +
+      '<div class="mfield"><label for="ndFile">파일 업로드</label><input id="ndFile" type="file"><span class="hint">파일당 최대 4.9GB · R2 직접 업로드 · 누적 9GB 자동 차단</span></div>' +
       '</div>' +
       '<div class="mfield"><label for="ndUrl">또는 외부 링크 URL (선택)</label><input id="ndUrl" type="url" placeholder="https://forms.gle/… · 파일 대신 링크로 등록"></div>' +
       '<div class="mfield"><label for="ndDesc">설명</label><textarea id="ndDesc" placeholder="누구에게 어떤 때 보내는 자료인지 적어 두면 찾기 쉽습니다."></textarea></div>' +
@@ -1752,7 +1752,7 @@
           var mySeq = uploadSeq;
           if (file) {
             if (file.size > MAX_DIRECT_BYTES) {
-              err.textContent = '파일당 최대 2GB까지 업로드할 수 있습니다.';
+              err.textContent = '파일당 최대 4.9GB까지 업로드할 수 있습니다.';
               btn.disabled = false; btn.textContent = '자료 저장';
               return;
             }
