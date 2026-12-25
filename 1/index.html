@@ -108,6 +108,27 @@
 
       <div class="alerts" id="alerts" aria-label="이번 달 확인할 일"></div>
 
+      <!-- 자동 수집(SNMP 수집기) 현황 -->
+      <section class="meter-board" id="meterBoard" aria-labelledby="meterBoardTitle" hidden>
+        <header class="meter-head">
+          <div class="meter-head-text">
+            <h3 id="meterBoardTitle"><span class="meter-dot" aria-hidden="true"></span>자동 수집 현황 <span class="meter-tag">SNMP 수집기</span></h3>
+            <p class="meter-sub" id="meterUpdated">기기에서 자동으로 올라온 카운터·토너·경보입니다. 검토 후 <b>수집값 반영</b>을 누르면 이 달 카운터 표에 들어갑니다.</p>
+          </div>
+          <div class="meter-head-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="meterRefreshBtn">새로고침</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="meterConfigBtn">기기 연결 정보</button>
+          </div>
+        </header>
+        <div class="meter-chips" id="meterChips" role="group" aria-label="자동 수집 상태 요약"></div>
+        <div class="meter-list" id="meterList"></div>
+        <p class="meter-empty" id="meterEmpty" hidden>아직 자동 수집된 기기가 없습니다. <b>기기 연결 정보</b>에서 거래처별 수집 토큰을 발급해 거래처 PC의 수집기에 넣어 주세요.</p>
+        <details class="meter-logs" id="meterLogs" hidden>
+          <summary>최근 수집 기록 <span id="meterLogCount"></span></summary>
+          <ul class="meter-log-list" id="meterLogList"></ul>
+        </details>
+      </section>
+
       <div class="sheet">
         <div class="sheet-toolbar">
           <div class="toolbar-top">

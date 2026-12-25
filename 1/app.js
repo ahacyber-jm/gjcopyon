@@ -98,6 +98,8 @@
     archive: [],
     logs: [],
     usage: null,
+    meter: { supported: false, devices: [], logs: [], now: '', month: '', loadedAt: '' },
+    meterIssued: null,
     justAddedDocId: null
   };
 
@@ -318,13 +320,16 @@
       api('GET', '/api/counters'),
       api('GET', '/api/archive'),
       api('GET', '/api/erp/logs'),
-      api('GET', '/api/usage')
+      api('GET', '/api/usage'),
+      /* 자동 수집 API 가 아직 배포되지 않은 서버에서도 포털 전체는 정상 동작해야 한다 */
+      api('GET', '/api/meter/status').catch(function () { return null; })
     ]).then(function (res) {
       applyClients(res[0].clients || []);
       applyCounters(res[1].counters || []);
       state.archive = res[2].items || [];
       state.logs = res[3].logs || [];
       state.usage = res[4];
+      applyMeterStatus(res[5]);
       buildMonths();
     });
   }
@@ -561,6 +566,7 @@
     $$('.panel').forEach(function (p) {
       p.hidden = p.id !== 'panel-' + name;
     });
+    if (name === 'counter') renderMeter();
     if (name === 'erp') renderErp();
     if (name === 'archive') { renderDocs(); renderUsage(); }
     if (name === 'remote') renderRemote();
@@ -714,6 +720,8 @@
     if (r.expiring) out += '<span class="sig sig-exp">만료 ' + daysLabel(r.days) + '</span>';
     if (r.done && r.rate >= 90) out += '<span class="sig sig-rate">상향 검토</span>';
     if (r.done && r.rate > 0 && r.rate <= 50) out += '<span class="sig sig-rate">하향 검토</span>';
+    var rowNow = r.client.counterRows ? r.client.counterRows[state.month] : null;
+    if (rowNow && rowNow.source === 'meter') out += '<span class="sig sig-auto">자동 수집</span>';
     if (r.client.is_sample) out += '<span class="sig sig-sample">예시</span>';
     return out ? '<div class="signals">' + out + '</div>' : '';
   }
@@ -991,6 +999,7 @@
           flashSave('저장됨 ✓');
           updateChips();
           if (state.status === 'missing') renderTable();
+          if (state.meter.supported) renderMeter();
           if (state.drawerId === c.id) renderDrawer(c.id);
         })
         .catch(function (err) {
@@ -1018,6 +1027,291 @@
     updateChips();
     if (state.drawerId === c.id) renderDrawer(c.id);
     saveCounterSoon(c);
+  }
+
+  /* =========================================================
+     자동 수집 (SNMP 수집기 → D1) 현황 · 반영 · 토큰
+     ========================================================= */
+  function applyMeterStatus(res) {
+    if (!res || res.ok === false) return;   /* 미배포 Worker(404) 등에서는 조용히 숨김 */
+    state.meter.supported = true;
+    state.meter.devices = res.devices || [];
+    state.meter.logs = res.logs || [];
+    state.meter.now = res.now || '';
+    state.meter.month = res.month || kstMonth();
+    state.meter.loadedAt = new Date().toISOString();
+  }
+
+  function loadMeterStatus() {
+    return api('GET', '/api/meter/status').then(function (res) {
+      applyMeterStatus(res);
+      return res;
+    }).catch(function () { return null; });
+  }
+
+  function meterDeviceState(d) {
+    if (!d.linked) return 'unlinked';
+    if (d.status !== 'ok') return 'fail';
+    if (d.stale_48h) return 'stale';
+    if (d.alert_level === 'danger') return 'alert';
+    if (d.toner_low) return 'toner';
+    return 'ok';
+  }
+  var METER_STATE_LABEL = {
+    ok: '정상', fail: '수집 실패', stale: '48시간 미수집', alert: '에러·경보', toner: '토너 부족', unlinked: '연결 대기'
+  };
+  function meterAgeText(value) {
+    if (!value) return '기록 없음';
+    var t = new Date(value).getTime();
+    if (isNaN(t)) return '–';
+    var diffMin = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (diffMin < 1) return '방금 전';
+    if (diffMin < 60) return diffMin + '분 전';
+    if (diffMin < 60 * 24) return Math.round(diffMin / 60) + '시간 전';
+    return Math.round(diffMin / 60 / 24) + '일 전';
+  }
+  function meterTimeText(value) {
+    if (!value) return '–';
+    var d = new Date(value);
+    if (isNaN(d.getTime())) return '–';
+    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function meterTonerHtml(d) {
+    var pct = d.toner_pct || {};
+    var html = '<div class="meter-toner" aria-label="토너 잔량">';
+    ['K', 'C', 'M', 'Y'].forEach(function (k) {
+      var v = pct[k];
+      var has = v !== null && v !== undefined && !isNaN(Number(v));
+      var n = has ? Math.max(0, Math.min(100, Number(v))) : null;
+      var cls = n === null ? '' : n <= 10 ? ' is-crit' : n <= 15 ? ' is-low' : '';
+      html += '<span class="mt-item' + cls + '"><b>' + k + '</b>' +
+        '<span class="mt-bar"><i style="width:' + (n === null ? 0 : n) + '%"></i></span>' +
+        '<em>' + (n === null ? '–' : n + '%') + '</em></span>';
+    });
+    html += '</div>';
+    return html;
+  }
+  function meterCardHtml(d) {
+    var st = meterDeviceState(d);
+    var title = d.linked ? (d.client_name || d.site || '거래처') : (d.site || '연결 대기 기기');
+    var subBits = [];
+    if (d.model) subBits.push(d.model);
+    if (d.serial) subBits.push(d.serial);
+    else if (d.ip) subBits.push(d.ip);
+    var devMonth = d.month || state.meter.month || kstMonth();
+    var appliedRow = (d.linked && state.counters[d.client_id]) ? state.counters[d.client_id][devMonth] : null;
+    var applied = !!(appliedRow && appliedRow.source === 'meter' &&
+      Number(appliedRow.curr_bw) === Number(d.mono) && Number(appliedRow.curr_color) === Number(d.color));
+    var monthLab = monthLabel(devMonth);
+    var btn;
+    if (d.linked) {
+      btn = applied ? '<span class="mc-applied">✓ ' + monthLab + ' 반영됨</span>'
+        : '<button type="button" class="btn btn-primary btn-sm" data-meter-apply="' + esc(d.id) + '">수집값 반영 (' + monthLab + ')</button>';
+    } else {
+      btn = '<span class="mc-note">토큰의 거래처에 연결되지 않은 기기입니다</span>';
+    }
+    var alertLine = '';
+    if (d.alert_summary) alertLine = '<p class="mc-alert">⚠ ' + esc(d.alert_summary) + '</p>';
+    else if (d.status !== 'ok' && (d.last_error || d.printer_status)) alertLine = '<p class="mc-alert">⚠ ' + esc(d.last_error || d.printer_status) + '</p>';
+    var warnLine = (d.warnings && d.warnings.length) ? '<p class="mc-warn">' + esc(d.warnings.join(' / ')) + '</p>' : '';
+    return '<article class="meter-card is-' + st + '" data-meter-id="' + esc(d.id) + '">' +
+      '<div class="mc-head">' +
+        '<div class="mc-title"><b>' + esc(title) + '</b>' +
+          '<span class="mc-model">' + esc(subBits.join(' · ')) + '</span></div>' +
+        '<span class="meter-badge is-' + st + '">' + METER_STATE_LABEL[st] + '</span>' +
+      '</div>' +
+      '<p class="mc-meta">마지막 수집 ' + meterTimeText(d.last_ok_at || d.last_at) +
+        ' (' + meterAgeText(d.last_ok_at || d.last_at) + ')' +
+        (d.printer_status ? ' · 기기 상태 ' + esc(d.printer_status) : '') +
+        (d.agent_version ? ' · v' + esc(d.agent_version) : '') + '</p>' +
+      '<div class="mc-counters">' +
+        '<span><em>총</em><b>' + num(d.total) + '</b></span>' +
+        '<span><em>흑백</em><b>' + num(d.mono) + '</b></span>' +
+        '<span><em>컬러</em><b>' + num(d.color) + '</b></span>' +
+        '<small>A3=2매 환산 (102/109/106)</small>' +
+      '</div>' +
+      meterTonerHtml(d) + alertLine + warnLine +
+      '<div class="mc-actions">' + btn + '</div>' +
+    '</article>';
+  }
+
+  function renderMeter() {
+    var board = $('#meterBoard');
+    if (!board) return;
+    if (!state.meter.supported) { board.hidden = true; return; }
+    board.hidden = false;
+    var devices = state.meter.devices || [];
+    var counts = { ok: 0, fail: 0, stale: 0, alert: 0, toner: 0, unlinked: 0 };
+    devices.forEach(function (d) { counts[meterDeviceState(d)]++; });
+    var chips = '';
+    chips += '<span class="alert-chip is-ok">정상 <b>' + counts.ok + '</b></span>';
+    chips += '<span class="alert-chip ' + (counts.fail ? 'is-danger' : 'is-ok') + '">수집 실패 <b>' + counts.fail + '</b></span>';
+    chips += '<span class="alert-chip ' + (counts.stale ? 'is-warn' : 'is-ok') + '">48시간 미수집 <b>' + counts.stale + '</b></span>';
+    chips += '<span class="alert-chip ' + (counts.alert ? 'is-danger' : 'is-ok') + '">에러·경보 <b>' + counts.alert + '</b></span>';
+    chips += '<span class="alert-chip ' + (counts.toner ? 'is-warn' : 'is-ok') + '">토너 부족 <b>' + counts.toner + '</b></span>';
+    if (counts.unlinked) chips += '<span class="alert-chip is-warn">연결 대기 <b>' + counts.unlinked + '</b></span>';
+    $('#meterChips').innerHTML = chips;
+    var upd = $('#meterUpdated');
+    if (upd) {
+      upd.innerHTML = '기기에서 자동으로 올라온 카운터·토너·경보입니다. 검토 후 <b>수집값 반영</b>을 누르면 이 달 카운터 표에 들어갑니다.' +
+        (state.meter.loadedAt ? ' <span class="meter-stamp">불러온 시각 ' + meterTimeText(state.meter.loadedAt) + '</span>' : '');
+    }
+    var list = devices.slice();
+    list.sort(function (a, b) {
+      var la = a.linked ? 0 : 1, lb = b.linked ? 0 : 1;
+      if (la !== lb) return la - lb;
+      return String(b.last_at || '').localeCompare(String(a.last_at || ''));
+    });
+    $('#meterList').innerHTML = list.map(meterCardHtml).join('');
+    $('#meterEmpty').hidden = list.length > 0;
+    var logs = state.meter.logs || [];
+    var logsBox = $('#meterLogs');
+    if (logsBox) {
+      logsBox.hidden = logs.length === 0;
+      $('#meterLogCount').textContent = '(' + logs.length + '건)';
+      $('#meterLogList').innerHTML = logs.slice(0, 12).map(function (l) {
+        var ok = l.status === 'ok';
+        return '<li><span class="ml-time">' + meterTimeText(l.at) + '</span>' +
+          '<span class="ml-badge ' + (ok ? 'is-ok' : 'is-danger') + '">' + (ok ? '정상' : esc(l.status)) + '</span>' +
+          '<span class="ml-body">총 ' + num(l.total) + ' · 흑 ' + num(l.mono) + ' · 컬러 ' + num(l.color) +
+          (l.alert_summary ? ' · ' + esc(l.alert_summary) : '') + '</span></li>';
+      }).join('');
+    }
+  }
+
+  function refreshMeter() {
+    var btn = $('#meterRefreshBtn');
+    if (btn) btn.disabled = true;
+    loadMeterStatus().then(function (res) {
+      if (btn) btn.disabled = false;
+      if (!res) { toast('자동 수집 현황을 불러오지 못했습니다.'); return; }
+      renderMeter();
+      toast('자동 수집 현황을 새로 불러왔습니다.');
+    });
+  }
+
+  function applyMeterDevice(deviceId, force) {
+    var dev = null;
+    (state.meter.devices || []).forEach(function (d) { if (d.id === deviceId) dev = d; });
+    if (!dev) { toast('기기 정보를 찾지 못했습니다.'); return; }
+    var month = dev.month || state.meter.month || kstMonth();
+    var payload = { client_id: dev.client_id, device_id: dev.id, month: month, force: !!force };
+    api('POST', '/api/meter/apply', { json: payload }).then(function (res) {
+      if (res && res.counter) {
+        if (!state.counters[dev.client_id]) state.counters[dev.client_id] = {};
+        state.counters[dev.client_id][month] = res.counter;
+        var c = clientById(dev.client_id);
+        if (c) c.counterRows = state.counters[dev.client_id];
+      }
+      return loadMeterStatus().then(function () {
+        renderAll();
+        if (state.drawerId === dev.client_id) renderDrawer(dev.client_id);
+        toast((dev.client_name || dev.name || '거래처') + ' ' + monthLabel(month) + ' 카운터에 수집값을 반영했습니다.');
+      });
+    }).catch(function (err) {
+      var data = (err && err.data) || {};
+      if (err && err.status === 409 && data.needs_force) {
+        var lines = (data.warnings && data.warnings.length ? data.warnings : [err.message]).map(function (m) { return '· ' + esc(m); }).join('<br>');
+        var msg = '<b>' + esc(dev.client_name || dev.site || '거래처') + '</b> ' + monthLabel(month) + ' 카운터에<br>' +
+          '수집값 <b>흑 ' + num(dev.mono) + ' / 컬러 ' + num(dev.color) + '</b>을 반영합니다.<br><br>' + lines +
+          '<br><br>기존 값을 덮어써도 될까요?';
+        confirmModal('자동 수집값 반영 확인', msg, '덮어쓰기 반영', function () {
+          closeModal();
+          applyMeterDevice(deviceId, true);
+        });
+        return;
+      }
+      toast('수집값 반영 실패: ' + ((data && data.error) || err.message));
+    });
+  }
+
+  function openMeterConfig() {
+    api('GET', '/api/meter/tokens').then(function (res) {
+      state.meterIssued = null;
+      renderMeterConfigModal(res.tokens || []);
+    }).catch(function (err) {
+      toast('수집 토큰 목록을 불러오지 못했습니다: ' + err.message);
+    });
+  }
+
+  function renderMeterConfigModal(tokens, issued) {
+    var active = tokens.filter(function (t) { return t.active; });
+    var defaultClient = state.clients[0] ? state.clients[0].id : '';
+    var body = '' +
+      '<div class="meter-cfg-note">거래처 PC의 수집기(<b>설치하기.bat</b>)에 넣을 수집 토큰을 발급합니다. ' +
+      '토큰은 <b>한 번만 표시</b>되며, 재발급하면 이전 토큰은 바로 폐기됩니다.</div>' +
+      '<div class="mrow">' +
+        '<div class="mfield"><label for="mcClient">거래처</label><select id="mcClient">' +
+          state.clients.map(function (c) {
+            return '<option value="' + esc(c.id) + '"' + (c.id === defaultClient ? ' selected' : '') + '>' + esc(c.name) + ' · ' + MODELS[c.model].label + '</option>';
+          }).join('') +
+        '</select></div>' +
+        '<div class="mfield meter-cfg-btn-field"><label>&nbsp;</label><button type="button" class="btn btn-primary" id="mcIssueBtn">토큰 발급 · 재발급</button></div>' +
+      '</div>' +
+      '<div class="meter-cfg-issued" id="mcIssued">' +
+        (issued ? (
+          '<p class="mc-issued-title">새 수집 토큰이 발급되었습니다 <em>— 지금만 표시됩니다</em></p>' +
+          '<dl class="kv"><dt>전송 주소</dt><dd><code>' + esc(issued.webhook_url) + '</code></dd></dl>' +
+          '<dl class="kv"><dt>거래처 이름</dt><dd>' + esc(issued.client_name) + '</dd></dl>' +
+          '<dl class="kv"><dt>거래처 ID</dt><dd><code>' + esc(issued.client_id) + '</code></dd></dl>' +
+          '<dl class="kv"><dt>수집 토큰</dt><dd><code class="mc-token">' + esc(issued.token) + '</code></dd></dl>' +
+          '<div class="mc-issued-actions">' +
+            '<button type="button" class="btn btn-primary btn-sm" data-meter-copy-token>토큰 복사</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-meter-copy-config>설정값 복사</button>' +
+          '</div>'
+        ) : '') +
+      '</div>' +
+      '<h4 class="meter-cfg-sub">등록된 수집 토큰 <span>' + active.length + '개 사용 중</span></h4>' +
+      '<ul class="meter-token-list">' +
+        (tokens.length ? tokens.map(function (t) {
+          return '<li class="' + (t.active ? '' : 'is-off') + '">' +
+            '<span class="mt-client">' + esc(t.client_name || '(거래처 없음)') + '</span>' +
+            '<code>' + esc(t.token_prefix) + '</code>' +
+            '<span class="mt-state">' + (t.active ? '사용 중' : '폐기됨') + '</span>' +
+            '<span class="mt-used">' + (t.last_used_at ? '마지막 사용 ' + meterTimeText(t.last_used_at) : '사용 기록 없음') + '</span>' +
+            (t.active ? '<button type="button" class="text-btn" data-meter-revoke="' + esc(t.token_id) + '" data-client-name="' + esc(t.client_name || '') + '">폐기</button>' : '') +
+          '</li>';
+        }).join('') : '<li class="empty">아직 발급된 수집 토큰이 없습니다.</li>') +
+      '</ul>' +
+      '<p class="meter-cfg-steps"><b>현장 설치 순서</b> ① 위 토큰 복사 → ② 거래처 PC에서 <code>설치하기.bat</code> 실행 → ③ 거래처 이름 · 토큰 · 복사기 IP 입력 → ④ 포털 <b>자동 수집 현황</b>에 표시 확인</p>';
+
+    openModal({
+      title: '기기 연결 정보 · 수집 토큰',
+      body: body,
+      foot: '<span class="m-note">수집기는 SNMP 읽기 전용 · HTTPS 전송만 합니다.</span><button type="button" class="btn btn-ghost" data-close>닫기</button>',
+      onMount: function () {
+        if (issued) state.meterIssued = issued;
+        var issueBtn = $('#mcIssueBtn');
+        if (issueBtn) issueBtn.addEventListener('click', function () {
+          var clientId = $('#mcClient').value;
+          if (!clientId) return;
+          var btn = this;
+          btn.disabled = true;
+          btn.textContent = '발급 중…';
+          api('POST', '/api/meter/tokens', { json: { client_id: clientId } }).then(function (res) {
+            return api('GET', '/api/meter/tokens').then(function (list) {
+              renderMeterConfigModal(list.tokens || [], res);
+            });
+          }).catch(function (err) {
+            btn.disabled = false;
+            btn.textContent = '토큰 발급 · 재발급';
+            toast('토큰 발급 실패: ' + err.message);
+          });
+        });
+      }
+    });
+  }
+
+  function revokeMeterToken(tokenId, clientName) {
+    confirmModal('수집 토큰 폐기', '<b>' + esc(clientName || '이 거래처') + '</b>의 수집 토큰을 폐기합니다. 이 토큰을 쓰는 수집기는 다음 전송부터 거부됩니다.', '폐기', function () {
+      api('DELETE', '/api/meter/tokens/' + encodeURIComponent(tokenId)).then(function () {
+        return api('GET', '/api/meter/tokens').then(function (list) {
+          state.meterIssued = null;
+          renderMeterConfigModal(list.tokens || []);
+          toast('수집 토큰을 폐기했습니다.');
+        });
+      }).catch(function (err) { toast('토큰 폐기 실패: ' + err.message); });
+    });
   }
 
   /* =========================================================
@@ -1868,6 +2162,7 @@
     renderMonthSelect();
     renderKpis();
     renderAlerts();
+    renderMeter();
     renderFilters();
     renderTable();
     renderDocCats();
@@ -1901,6 +2196,8 @@
       closeDrawer();
       state.clients = []; state.clientsById = {}; state.counters = {}; state.months = [];
       state.archive = []; state.logs = []; state.usage = null; state.month = null;
+      state.meter = { supported: false, devices: [], logs: [], now: '', month: '', loadedAt: '' };
+      state.meterIssued = null;
       state.drawerId = null; state.justAddedDocId = null;
       showGate('');
       toast('로그아웃했습니다');
@@ -2068,6 +2365,22 @@
         renderRemote();
         return;
       }
+      var meterApplyBtn = e.target.closest('[data-meter-apply]');
+      if (meterApplyBtn) { applyMeterDevice(meterApplyBtn.getAttribute('data-meter-apply'), false); return; }
+      var meterRevokeBtn = e.target.closest('[data-meter-revoke]');
+      if (meterRevokeBtn) { revokeMeterToken(meterRevokeBtn.getAttribute('data-meter-revoke'), meterRevokeBtn.getAttribute('data-client-name')); return; }
+      if (e.target.closest('[data-meter-copy-token]')) {
+        if (state.meterIssued) copyText(state.meterIssued.token, '수집 토큰을 복사했습니다.');
+        return;
+      }
+      if (e.target.closest('[data-meter-copy-config]')) {
+        if (state.meterIssued) {
+          var i2 = state.meterIssued;
+          var cfgText = JSON.stringify({ site: i2.client_name, client_id: i2.client_id, webhook_url: i2.webhook_url, token: i2.token }, null, 2);
+          copyText(cfgText, '수집기 설정값을 복사했습니다.');
+        }
+        return;
+      }
     });
 
     /* 카운터 입력 */
@@ -2088,6 +2401,8 @@
     $('#addClientBtn').addEventListener('click', function () { openClientModal(null); });
     $('#csvBtn').addEventListener('click', openCsv);
     $('#exportBtn').addEventListener('click', exportCsv);
+    $('#meterRefreshBtn').addEventListener('click', refreshMeter);
+    $('#meterConfigBtn').addEventListener('click', openMeterConfig);
     $('#addDocBtn').addEventListener('click', openAddDoc);
     $('#docSearch').addEventListener('input', debounce(function () {
       state.docQ = this.value;
