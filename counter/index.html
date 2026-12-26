@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>카피온 카운터 보드 | 월별 검침 카운터·자동 수집 현황</title>
+<meta name="description" content="카피온 내부 카운터 보드. 월별 검침 카운터, 자동 수집(SNMP) 현황, 대조표와 수집 토큰을 관리합니다.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#12306B">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ 카운터 보드 로그인 게이트 ============ -->
+<div class="gate" id="gate">
+  <main class="gate-card" aria-labelledby="gateTitle">
+    <div class="gate-mark" aria-hidden="true">
+      <img src="assets/img/copyon-symbol2-trim.png" alt="">
+    </div>
+    <p class="gate-eyebrow">COPYON · COUNTER BOARD</p>
+    <h1 id="gateTitle">카피온 카운터 보드</h1>
+    <p class="gate-sub" id="gateSub">비밀번호를 넣으면 월별 검침 카운터·<br>자동 수집 현황·수집 토큰 관리가 열립니다.</p>
+
+    <form class="gate-form" id="gateForm" novalidate>
+      <div class="gate-field" id="gateField">
+        <svg class="gate-lock" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3"/><rect x="4.5" y="10" width="15" height="10.5" rx="3"/><circle cx="12" cy="15.4" r="1.6"/></svg>
+        <label class="sr-only" for="gatePw">비밀번호</label>
+        <input id="gatePw" name="password" type="password" autocomplete="current-password" placeholder="비밀번호" aria-describedby="gateErr">
+        <button type="button" class="pw-toggle" id="pwToggle" aria-label="비밀번호 보기" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3.1"/></svg>
+        </button>
+      </div>
+      <p class="gate-err" id="gateErr" role="alert" aria-live="polite"></p>
+      <button type="submit" class="gate-btn">카운터 보드 열기</button>
+    </form>
+
+    <div class="gate-status" aria-label="연결 상태">
+      <div class="gate-chip"><span class="gi" aria-hidden="true">📊</span>월별 카운터<b class="gs">대기</b></div>
+      <div class="gate-chip"><span class="gi" aria-hidden="true">📡</span>자동 수집<b class="gs">대기</b></div>
+    </div>
+
+    <p class="gate-foot">비밀번호 원문은 저장하지 않습니다 · 카피온 내부 관리 전용</p>
+    <p class="gate-ver">카운터 보드 · Cloudflare Workers + D1</p>
+    <p class="gate-links"><a href="../1/">← 통합 포털</a> · <a href="../error/">에러코드 사전 →</a></p>
+  </main>
+</div>
+
+<!-- ============ 카운터 보드 ============ -->
+<div class="app" id="app" hidden>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#" id="brandHome" aria-label="카피온 카운터 보드 홈">
+        <img src="assets/img/copyon-logo.png" alt="copyOn 카피온">
+        <span class="brand-tag">카운터 보드</span>
+      </a>
+      <div class="topbar-right">
+        <nav class="pagenav" aria-label="다른 페이지로 이동">
+          <a class="pagenav-link" href="../1/" title="거래처·자료실·ERP 통합 포털">📁 통합 포털</a>
+          <a class="pagenav-link" href="../error/" title="캐논 에러코드 사전·현장 해결사례">⚠️ 에러코드</a>
+        </nav>
+        <span class="today" id="todayLabel"></span>
+        <span class="who"><b>김정민</b><span>관리자</span></span>
+        <button type="button" class="logout" id="logoutBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3.2A1.8 1.8 0 0 1 20 5.8v12.4A1.8 1.8 0 0 1 18.2 20H15"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h9"/></svg>
+          <span>로그아웃</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="panel" id="panel-counter" aria-label="월 검침 카운터">
+      <div class="panel-head">
+        <div class="panel-head-text">
+          <h2>월 검침 카운터 · 카운터 보드</h2>
+          <p class="panel-sub">전월 카운터에 이번 달 카운터를 넣으면 사용매수·초과요금·청구합계가 바로 계산됩니다. 초과 단가는 흑백 10원 · 컬러 100원 / 장 (VAT 별도).</p>
+        </div>
+        <div class="month-picker">
+          <label for="monthSelect">검침 월</label>
+          <div class="month-select-wrap">
+            <select id="monthSelect"></select>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+          </div>
+          <span class="month-state" id="monthState">진행 중</span>
+          <span class="save-state" id="saveState" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <div class="kpis" id="kpis"></div>
+
+      <div class="alerts" id="alerts" aria-label="이번 달 확인할 일"></div>
+
+      <!-- 자동 수집(SNMP 수집기) 현황 -->
+      <section class="meter-board" id="meterBoard" aria-labelledby="meterBoardTitle" hidden>
+        <header class="meter-head">
+          <div class="meter-head-text">
+            <h3 id="meterBoardTitle"><span class="meter-dot" aria-hidden="true"></span>자동 수집 현황 <span class="meter-tag">SNMP 수집기</span></h3>
+            <p class="meter-sub" id="meterUpdated">기기에서 자동으로 올라온 카운터·토너·경보입니다. 검토 후 <b>수집값 반영</b>을 누르면 이 달 카운터 표에 들어갑니다.</p>
+          </div>
+          <div class="meter-head-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="meterRefreshBtn">새로고침</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="meterConfigBtn">기기 연결 정보</button>
+          </div>
+        </header>
+        <div class="meter-chips" id="meterChips" role="group" aria-label="자동 수집 상태 요약"></div>
+        <div class="meter-list" id="meterList"></div>
+        <p class="meter-empty" id="meterEmpty" hidden>아직 자동 수집된 기기가 없습니다. <b>기기 연결 정보</b>에서 거래처별 수집 토큰을 발급해 거래처 PC의 수집기에 넣어 주세요.</p>
+        <details class="meter-logs" id="meterLogs" hidden>
+          <summary>최근 수집 기록 <span id="meterLogCount"></span></summary>
+          <ul class="meter-log-list" id="meterLogList"></ul>
+        </details>
+      </section>
+
+      <div class="sheet">
+        <div class="sheet-toolbar">
+          <div class="toolbar-top">
+            <div class="search" role="search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.6"/><path d="m16 16 4.2 4.2"/></svg>
+              <label class="sr-only" for="counterSearch">거래처 검색</label>
+              <input id="counterSearch" type="search" placeholder="거래처명 · 지역 검색">
+            </div>
+            <div class="toolbar-btns">
+              <a class="btn btn-ghost" href="../1/" title="거래처 추가·수정·CSV 가져오기는 통합 포털에서">
+                <span class="btn-long">거래처 관리 · 자료실은 통합 포털 →</span><span class="btn-short">통합 포털 →</span>
+              </a>
+              <button type="button" class="btn btn-ghost btn-icon" id="exportBtn" title="현재 목록을 CSV로 내려받기" aria-label="CSV 내보내기">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 19.5h14"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="filter-rows">
+            <div class="chip-group" id="statusFilters" role="group" aria-label="상태 필터"></div>
+            <span class="chip-divider" aria-hidden="true"></span>
+            <div class="chip-group" id="modelFilters" role="group" aria-label="기종 필터"></div>
+          </div>
+        </div>
+
+        <div class="table-wrap" id="counterTableWrap" tabindex="0" aria-label="검침 표 (옆으로 넘겨 전체 열 보기)">
+          <table class="sheet-table">
+            <thead>
+              <tr>
+                <th scope="col">거래처</th>
+                <th scope="col">기종</th>
+                <th scope="col" class="num">기본료</th>
+                <th scope="col" class="num">기본매수<span>흑 / 컬러</span></th>
+                <th scope="col" class="num">전월 카운터<span>흑 / 컬러</span></th>
+                <th scope="col" class="num cur-col">당월 카운터<span>흑 / 컬러</span></th>
+                <th scope="col" class="num">사용매수<span>흑 / 컬러</span></th>
+                <th scope="col" class="num">초과요금</th>
+                <th scope="col" class="num">청구합계<span>VAT 별도</span></th>
+                <th scope="col" class="num">상태</th>
+              </tr>
+            </thead>
+            <tbody id="counterBody"></tbody>
+          </table>
+          <p class="table-empty" id="tableEmpty" hidden>조건에 맞는 거래처가 없습니다. 필터를 풀어 보세요.</p>
+        </div>
+
+        <div class="counter-cards" id="counterCards"></div>
+        <p class="table-empty" id="cardsEmpty" hidden>조건에 맞는 거래처가 없습니다. 필터를 풀어 보세요.</p>
+
+        <div class="table-foot">
+          <p class="table-count" id="tableCount"></p>
+          <div class="pager" id="pager" role="group" aria-label="페이지 이동"></div>
+        </div>
+      </div>
+
+      <p class="sheet-note">입력한 카운터는 서버(D1)에 자동 저장됩니다. 거래처 추가·수정, 자료실, ERP·원격지원은 <a href="../1/" style="color:var(--navy); font-weight:700; text-decoration:underline">통합 포털(/1/)</a>에서 관리합니다.</p>
+    </section>
+  </main>
+
+  <footer class="appfoot">
+    <span>카피온 COPYON · 광주광역시 광산구 앰코로 21</span>
+    <span>010-6822-9088 · copy-on@naver.com</span>
+    <span class="foot-ver">카운터 보드 · Cloudflare Workers + D1</span>
+  </footer>
+</div>
+
+<!-- ============ 거래처 상세 드로어 (읽기 전용) ============ -->
+<div class="drawer-scrim" id="drawerScrim" hidden></div>
+<aside class="drawer" id="drawer" hidden aria-labelledby="drawerTitle" aria-modal="true" role="dialog">
+  <div class="drawer-inner" id="drawerInner"></div>
+</aside>
+
+<!-- ============ 모달 ============ -->
+<div class="modal-wrap" id="modalWrap" hidden>
+  <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <header class="modal-head">
+      <h3 id="modalTitle">제목</h3>
+      <button type="button" class="modal-close" id="modalClose" aria-label="닫기">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div class="modal-body" id="modalBody"></div>
+    <footer class="modal-foot" id="modalFoot"></footer>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -58,9 +58,17 @@
         <span class="brand-tag">통합 포털</span>
       </a>
       <div class="topbar-right">
+        <nav class="pagenav" aria-label="다른 페이지로 이동">
+          <a class="pagenav-link" href="../counter/" title="월별 검침 카운터·자동 수집 현황 카운터 보드">📊 카운터 보드</a>
+          <a class="pagenav-link" href="../error/" title="캐논 에러코드 사전·현장 해결사례">⚠️ 에러코드</a>
+        </nav>
         <span class="today" id="todayLabel">2026. 12. 17 (목)</span>
         <span class="env-pill" title="Cloudflare Workers + D1 + R2 실서버 연결">실서버 연결 · D1·R2 저장</span>
         <span class="who"><b>김정민</b><span>관리자</span></span>
+        <button type="button" class="logout" id="pagePwBtn" title="페이지별 비밀번호 설정 · 변경">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10.5" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/></svg>
+          <span>페이지 비밀번호</span>
+        </button>
         <button type="button" class="logout" id="logoutBtn">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3.2A1.8 1.8 0 0 1 20 5.8v12.4A1.8 1.8 0 0 1 18.2 20H15"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h9"/></svg>
           <span>로그아웃</span>

@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>카피온 에러코드 사전 | 캐논 서비스코드·현장 해결사례</title>
+<meta name="description" content="카피온 내부 캐논 에러코드 사전. iR-ADV 55·57 / 58 / 35·37·38·39 서비스코드 원인·점검 순서와 현장 해결사례 200건(사진 179장).">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#12306B">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ 에러코드 사전 로그인 게이트 ============ -->
+<div class="gate" id="gate">
+  <main class="gate-card" aria-labelledby="gateTitle">
+    <div class="gate-mark" aria-hidden="true">
+      <img src="assets/img/copyon-symbol2-trim.png" alt="">
+    </div>
+    <p class="gate-eyebrow">COPYON · ERROR DICTIONARY</p>
+    <h1 id="gateTitle">카피온 에러코드 사전</h1>
+    <p class="gate-sub" id="gateSub">비밀번호를 넣으면 캐논 에러코드 사전 5종과<br>현장 해결사례 200건(사진 179장)을 검색할 수 있습니다.</p>
+
+    <form class="gate-form" id="gateForm" novalidate>
+      <div class="gate-field" id="gateField">
+        <svg class="gate-lock" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3"/><rect x="4.5" y="10" width="15" height="10.5" rx="3"/><circle cx="12" cy="15.4" r="1.6"/></svg>
+        <label class="sr-only" for="gatePw">비밀번호</label>
+        <input id="gatePw" name="password" type="password" autocomplete="current-password" placeholder="비밀번호" aria-describedby="gateErr">
+        <button type="button" class="pw-toggle" id="pwToggle" aria-label="비밀번호 보기" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3.1"/></svg>
+        </button>
+      </div>
+      <p class="gate-err" id="gateErr" role="alert" aria-live="polite"></p>
+      <button type="submit" class="gate-btn">에러코드 사전 열기</button>
+    </form>
+
+    <div class="gate-status" aria-label="구성">
+      <div class="gate-chip"><span class="gi" aria-hidden="true">📚</span>코드 사전 5종<b class="gs">대기</b></div>
+      <div class="gate-chip"><span class="gi" aria-hidden="true">🛠️</span>해결사례 200건<b class="gs">대기</b></div>
+    </div>
+
+    <p class="gate-foot">비밀번호 원문은 저장하지 않습니다 · 카피온 내부 관리 전용</p>
+    <p class="gate-ver">에러코드 사전 · Cloudflare Workers 세션</p>
+    <p class="gate-links"><a href="../1/">← 통합 포털</a> · <a href="../counter/">카운터 보드 →</a></p>
+  </main>
+</div>
+
+<!-- ============ 에러코드 사전 ============ -->
+<div class="app" id="app" hidden>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#" id="brandHome" aria-label="카피온 에러코드 사전 홈">
+        <img src="assets/img/copyon-logo.png" alt="copyOn 카피온">
+        <span class="brand-tag">에러코드 사전</span>
+      </a>
+      <div class="topbar-right">
+        <nav class="pagenav" aria-label="다른 페이지로 이동">
+          <a class="pagenav-link" href="../1/" title="거래처·자료실·ERP 통합 포털">📁 통합 포털</a>
+          <a class="pagenav-link" href="../counter/" title="월별 검침 카운터·자동 수집 현황">📊 카운터 보드</a>
+        </nav>
+        <span class="today" id="todayLabel"></span>
+        <span class="who"><b>김정민</b><span>관리자</span></span>
+        <button type="button" class="logout" id="logoutBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3.2A1.8 1.8 0 0 1 20 5.8v12.4A1.8 1.8 0 0 1 18.2 20H15"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h9"/></svg>
+          <span>로그아웃</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="errpg-head">
+      <div class="panel-head-text">
+        <h2>캐논 에러코드 사전 · 현장 해결사례</h2>
+        <p class="panel-sub">기기에 뜬 코드를 넣으면 <b>원인·계통·위치·1차 점검 순서</b>와 <b>현장 해결사례(사진 포함)</b>가 나옵니다. 시리즈 탭으로 iR-ADV 55·57 / 58 / 35·37·38·39 전용 사전을 오갑니다.</p>
+      </div>
+      <div class="month-picker" aria-label="수록 자료">
+        <span class="month-state">사전 5종</span>
+        <span class="month-state">해결사례 200건</span>
+        <span class="month-state">사진 179장</span>
+      </div>
+    </div>
+
+    <section class="errpg-card" aria-label="에러코드 사전 검색">
+      <h3 id="errTitle">캐논 에러 코드 사전 (55·57)</h3>
+      <p class="ec-hint" id="errHint"></p>
+      <div class="ec-tabs" role="tablist" aria-label="에러 자료 보기 전환">
+        <button class="ec-tab" type="button" data-ec-tab="dict" aria-pressed="true">에러 코드 사전<span class="n">55·57</span></button>
+        <button class="ec-tab" type="button" data-ec-tab="58" aria-pressed="false">iR-ADV 58 전용<span class="n">C58 시리즈</span></button>
+        <button class="ec-tab" type="button" data-ec-tab="35" aria-pressed="false">35·37·38·39 전용<span class="n">33~39 시리즈</span></button>
+      </div>
+      <div class="ec-search">
+        <input id="errInput" type="search" inputmode="search" autocomplete="off" placeholder="예) E808 / DOOR / 문열림 / 정착 / 팬 / 토너" aria-label="에러 코드 또는 증상 검색">
+        <button class="ec-go" type="button" id="errGo">찾기</button>
+      </div>
+      <div class="ec-58bar" id="errGroups" aria-label="에러 코드·증상 필터"></div>
+      <div class="ec-58bar" id="err58Codes" aria-label="iR-ADV 58 코드 필터" hidden></div>
+      <div class="ec-58bar" id="err35Codes" aria-label="35·37·38·39 코드 필터" hidden></div>
+      <div class="ec-scope-bar" id="err35FamBar" aria-label="35·37·38·39 기종 선택" hidden>
+        <span class="ec-scope-lab">기종 선택</span>
+        <button class="ec-scope" type="button" data-35fam="all" aria-pressed="true">전체</button>
+        <button class="ec-scope" type="button" data-35fam="3537" aria-pressed="false">35·37</button>
+        <button class="ec-scope" type="button" data-35fam="38" aria-pressed="false">38</button>
+        <button class="ec-scope" type="button" data-35fam="39" aria-pressed="false">39</button>
+      </div>
+      <div class="ec-scope-bar" id="errScopeBar">
+        <span class="ec-scope-lab">해결사례 기종</span>
+        <button class="ec-scope" type="button" data-ec-scope="557" aria-pressed="true">55·57 기본</button>
+        <button class="ec-scope" type="button" data-ec-scope="all" aria-pressed="false">전체(58·35 포함)</button>
+      </div>
+      <div class="ec-list" id="errResults"></div>
+    </section>
+
+    <p class="errpg-foot">사전: 캐논 imageRUNNER ADVANCE 서비스 매뉴얼 · 해외 기술공보 · 현장 해결사례 아카이브. 기기에 찍힌 세부코드가 사전과 다를 수 있으니 기기 코드표와 한 번 더 대조하세요.</p>
+  </main>
+
+  <footer class="appfoot">
+    <span>카피온 COPYON · 광주광역시 광산구 앰코로 21</span>
+    <span>010-6822-9088 · copy-on@naver.com</span>
+    <span class="foot-ver">에러코드 사전 · Cloudflare Workers</span>
+  </footer>
+</div>
+
+<!-- 해결사례 사진 크게 보기 (라이트박스) -->
+<div class="photo-lb" id="ecLightbox" hidden>
+  <button class="lb-close" type="button" data-photo-close="1" aria-label="닫기">✕</button>
+  <img id="ecLightboxImg" alt="해결사례 사진">
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="error-data.js"></script>
+<script src="error-dict.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

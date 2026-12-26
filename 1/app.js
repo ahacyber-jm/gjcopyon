@@ -98,7 +98,7 @@
     archive: [],
     logs: [],
     usage: null,
-    meter: { supported: false, devices: [], logs: [], now: '', month: '', loadedAt: '' },
+    meter: { supported: false, devices: [], logs: [], now: '', month: '', loadedAt: '', needCounterPage: false },
     meterIssued: null,
     justAddedDocId: null
   };
@@ -322,7 +322,10 @@
       api('GET', '/api/erp/logs'),
       api('GET', '/api/usage'),
       /* 자동 수집 API 가 아직 배포되지 않은 서버에서도 포털 전체는 정상 동작해야 한다 */
-      api('GET', '/api/meter/status').catch(function () { return null; })
+      api('GET', '/api/meter/status').catch(function (err) {
+        if (err && err.status === 403 && err.data && err.data.need_scope === 'counter') state.meter.needCounterPage = true;
+        return null;
+      })
     ]).then(function (res) {
       applyClients(res[0].clients || []);
       applyCounters(res[1].counters || []);
@@ -1138,8 +1141,26 @@
   function renderMeter() {
     var board = $('#meterBoard');
     if (!board) return;
-    if (!state.meter.supported) { board.hidden = true; return; }
+    if (!state.meter.supported) {
+      if (state.meter.needCounterPage) {
+        /* 카운터 보드 전용 비밀번호가 설정된 경우: 포털 토큰으로는 /api/meter/* 가 403 이다 */
+        board.hidden = false;
+        $('#meterChips').innerHTML = '';
+        $('#meterList').innerHTML = '';
+        $('#meterLogs').hidden = true;
+        var emptyEl = $('#meterEmpty');
+        emptyEl.hidden = false;
+        emptyEl.innerHTML = '카운터 보드 전용 비밀번호가 설정되어 있어 자동 수집 현황은 <a href="../counter/" style="color:var(--navy); font-weight:700; text-decoration:underline">카운터 보드(/counter/)</a>에서 볼 수 있습니다.';
+        var actions = board.querySelector('.meter-head-actions');
+        if (actions) actions.hidden = true;
+      } else {
+        board.hidden = true;
+      }
+      return;
+    }
     board.hidden = false;
+    var headActions = board.querySelector('.meter-head-actions');
+    if (headActions) headActions.hidden = false;
     var devices = state.meter.devices || [];
     var counts = { ok: 0, fail: 0, stale: 0, alert: 0, toner: 0, unlinked: 0 };
     devices.forEach(function (d) { counts[meterDeviceState(d)]++; });
@@ -1566,6 +1587,130 @@
     $('#remoteMsg').textContent = remoteText();
     var c = clientById(state.remoteClientId);
     $('#remotePhone').textContent = c ? c.phone : '010-6822-9088';
+  }
+
+  /* =========================================================
+     페이지별 비밀번호 설정 (/counter/, /error/ 전용 비밀번호)
+     ========================================================= */
+  function pwSourceText(scope, sc) {
+    if (scope === 'portal') {
+      return sc && sc.source === 'override'
+        ? '바뀐 통합 포털 비밀번호(D1 저장분)를 쓰고 있습니다.'
+        : '통합 포털 비밀번호(Cloudflare 시크릿 PORTAL_PASSWORD)를 쓰고 있습니다.';
+    }
+    if (!sc || !sc.own_password) return '지금은 통합 포털 비밀번호와 같은 비밀번호를 같이 씁니다. 아래에서 전용 비밀번호를 정하면 이 페이지는 따로 열립니다.';
+    if (sc.source === 'override') return '전용 비밀번호가 설정되어 있습니다.(이 화면에서 바꾼 비밀번호 · D1 저장)';
+    if (sc.source === 'env') return 'Cloudflare 시크릿(' + (scope === 'counter' ? 'COUNTER_PASSWORD' : 'ERROR_PASSWORD') + ')에 전용 비밀번호가 설정되어 있습니다. 여기서 바꾸면 이 화면의 값이 우선합니다.';
+    return '전용 비밀번호가 설정되어 있습니다.';
+  }
+  function pwBadgeHtml(scope, sc) {
+    var own = !!(sc && sc.own_password);
+    if (scope === 'portal') return '<span class="pwp-badge is-own">기본 비밀번호</span>';
+    if (!own) return '<span class="pwp-badge is-shared">통합 포털과 같은 비밀번호</span>';
+    return '<span class="pwp-badge is-own">전용 비밀번호 사용 중</span>';
+  }
+  function pwScopeItemHtml(scope, title, sub) {
+    var sc = state.pagePwScopes && state.pagePwScopes[scope];
+    var own = !!(sc && sc.own_password);
+    var canReset = own && sc && sc.source === 'override';
+    var html = '<li class="pwp-item" data-pwp-item="' + scope + '">' +
+      '<div class="pwp-head"><b>' + title + '</b>' + pwBadgeHtml(scope, sc) + '</div>' +
+      '<p class="pwp-desc">' + sub + ' ' + esc(pwSourceText(scope, sc)) + '</p>';
+    if (scope !== 'portal') {
+      var shortLabel = scope === 'counter' ? '카운터 보드' : '에러코드 사전';
+      html += '<div class="pwp-form">' +
+        '<input type="password" data-pwp-new="' + scope + '" placeholder="새 ' + shortLabel + ' 비밀번호 (4자 이상)" autocomplete="new-password" aria-label="' + shortLabel + ' 새 비밀번호">' +
+        '<input type="password" data-pwp-new2="' + scope + '" placeholder="새 비밀번호 한 번 더" autocomplete="new-password" aria-label="' + shortLabel + ' 새 비밀번호 확인">' +
+        '</div>' +
+        '<div class="pwp-actions">' +
+        '<button type="button" class="btn btn-primary btn-sm" data-pwp-set="' + scope + '">전용 비밀번호로 바꾸기</button>' +
+        (canReset ? '<button type="button" class="btn btn-ghost btn-sm" data-pwp-reset="' + scope + '">통합 비밀번호와 같게 되돌리기</button>' : '') +
+        '</div>';
+    }
+    return html + '</li>';
+  }
+  function renderPagePwModal() {
+    var body = '' +
+      '<div class="pwp-note">페이지마다 비밀번호를 따로 정할 수 있습니다. 지금처럼 정하지 않은 페이지는 <b>통합 포털 비밀번호</b>로 함께 열립니다. 바꾼 비밀번호는 해시로만 저장되며, 바꾼 뒤에는 그 페이지에서 새 비밀번호로 다시 로그인해야 합니다.</div>' +
+      '<ul class="pwp-list">' +
+      pwScopeItemHtml('portal', '📁 통합 포털 (/1/)', '거래처·자료실·ERP·원격지원') +
+      pwScopeItemHtml('counter', '📊 카운터 보드 (/counter/)', '월별 검침 카운터·자동 수집·수집 토큰') +
+      pwScopeItemHtml('error', '⚠️ 에러코드 사전 (/error/)', '캐논 에러코드 사전·현장 해결사례 200건') +
+      '</ul>' +
+      '<div class="mfield pwp-cur"><label for="pwpCurrent">현재 통합 포털 비밀번호 <em>*</em></label>' +
+      '<input id="pwpCurrent" type="password" autocomplete="current-password" placeholder="비밀번호를 바꿀 때 한 번 확인합니다">' +
+      '<span class="hint">통합 포털 비밀번호는 Cloudflare 시크릿(PORTAL_PASSWORD) 또는 설정 링크(/setup)로 바꿉니다.</span></div>' +
+      '<p class="m-error" id="pwpErr" role="alert"></p>';
+
+    openModal({
+      title: '페이지별 비밀번호 설정',
+      body: body,
+      foot: '<span class="m-note">페이지 비밀번호는 통합 포털 로그인 상태에서만 바꿀 수 있습니다.</span><button type="button" class="btn btn-ghost" data-close>닫기</button>',
+      onMount: function () { bindPagePwModal(); }
+    });
+  }
+  function reloadPagePwModal() {
+    return api('GET', '/api/admin/password/status').then(function (res) {
+      state.pagePwScopes = res.scopes || {};
+      renderPagePwModal();
+    });
+  }
+  function bindPagePwModal() {
+    var body = $('#modalBody');
+    if (!body) return;
+    $$('[data-pwp-set]', body).forEach(function (btn) {
+      btn.addEventListener('click', function () { submitPagePwChange(btn.getAttribute('data-pwp-set'), btn); });
+    });
+    $$('[data-pwp-reset]', body).forEach(function (btn) {
+      btn.addEventListener('click', function () { submitPagePwReset(btn.getAttribute('data-pwp-reset'), btn); });
+    });
+  }
+  function submitPagePwChange(scope, btn) {
+    var errEl = $('#pwpErr');
+    var cur = ($('#pwpCurrent') && $('#pwpCurrent').value) || '';
+    var el1 = $('#modalBody [data-pwp-new="' + scope + '"]');
+    var el2 = $('#modalBody [data-pwp-new2="' + scope + '"]');
+    var n1 = el1 ? el1.value : '';
+    var n2 = el2 ? el2.value : '';
+    if (!n1) { errEl.textContent = '새 비밀번호를 입력해 주세요.'; if (el1) el1.focus(); return; }
+    if (n1.length < 4) { errEl.textContent = '새 비밀번호는 4자 이상으로 정해 주세요.'; if (el1) el1.focus(); return; }
+    if (n1 !== n2) { errEl.textContent = '새 비밀번호 두 칸이 서로 다릅니다.'; if (el2) el2.focus(); return; }
+    if (!cur) { errEl.textContent = '현재 통합 포털 비밀번호를 입력해 주세요.'; $('#pwpCurrent').focus(); return; }
+    errEl.textContent = '';
+    btn.disabled = true;
+    api('POST', '/api/admin/password', { json: { scope: scope, current_password: cur, new_password: n1 } })
+      .then(function (res) {
+        toast((res && res.note) || '페이지 비밀번호를 바꿨습니다.');
+        return reloadPagePwModal();
+      })
+      .catch(function (err) {
+        btn.disabled = false;
+        errEl.textContent = (err && err.message) || '비밀번호를 바꾸지 못했습니다.';
+      });
+  }
+  function submitPagePwReset(scope, btn) {
+    var errEl = $('#pwpErr');
+    var cur = ($('#pwpCurrent') && $('#pwpCurrent').value) || '';
+    if (!cur) { errEl.textContent = '현재 통합 포털 비밀번호를 입력해 주세요.'; $('#pwpCurrent').focus(); return; }
+    errEl.textContent = '';
+    btn.disabled = true;
+    api('POST', '/api/admin/password/reset', { json: { scope: scope, current_password: cur } })
+      .then(function (res) {
+        toast((res && res.note) || '같은 비밀번호로 되돌렸습니다.');
+        return reloadPagePwModal();
+      })
+      .catch(function (err) {
+        btn.disabled = false;
+        errEl.textContent = (err && err.message) || '되돌리지 못했습니다.';
+      });
+  }
+  function openPagePwModal() {
+    api('GET', '/api/admin/password/status').then(function (res) {
+      state.pagePwScopes = res.scopes || {};
+      renderPagePwModal();
+    }).catch(function (err) {
+      toast('페이지 비밀번호 상태를 불러오지 못했습니다: ' + ((err && err.message) || ''));
+    });
   }
 
   /* =========================================================
@@ -2202,6 +2347,7 @@
       showGate('');
       toast('로그아웃했습니다');
     });
+    $('#pagePwBtn').addEventListener('click', openPagePwModal);
     $('#brandHome').addEventListener('click', function (e) {
       e.preventDefault();
       setTab('counter');
