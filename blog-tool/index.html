@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>카피온 블로그 도구 | 사진 모자이크·원고 생성·내보내기</title>
+<meta name="description" content="카피온 내부 블로그 원고·사진 도구. 사진 모자이크 → 블로그 원고 생성·실시간 검사 → 원고·사진 ZIP 내보내기까지 브라우저 안에서 처리합니다.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#12306B">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ 로그인 게이트 (통합 포털 비밀번호 · scope=portal) ============ -->
+<div class="gate" id="gate">
+  <main class="gate-card" aria-labelledby="gateTitle">
+    <div class="gate-mark" aria-hidden="true">
+      <img src="assets/img/copyon-symbol2-trim.png" alt="">
+    </div>
+    <p class="gate-eyebrow">COPYON · BLOG TOOL</p>
+    <h1 id="gateTitle">카피온 블로그 도구</h1>
+    <p class="gate-sub" id="gateSub">비밀번호를 넣으면 사진 모자이크·블로그 원고·내보내기가<br>열립니다. 통합 포털(/1/)과 같은 비밀번호입니다.</p>
+
+    <form class="gate-form" id="gateForm" novalidate>
+      <div class="gate-field" id="gateField">
+        <svg class="gate-lock" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3"/><rect x="4.5" y="10" width="15" height="10.5" rx="3"/><circle cx="12" cy="15.4" r="1.6"/></svg>
+        <label class="sr-only" for="gatePw">비밀번호</label>
+        <input id="gatePw" name="password" type="password" autocomplete="current-password" placeholder="비밀번호" aria-describedby="gateErr">
+        <button type="button" class="pw-toggle" id="pwToggle" aria-label="비밀번호 보기" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3.1"/></svg>
+        </button>
+      </div>
+      <p class="gate-err" id="gateErr" role="alert" aria-live="polite"></p>
+      <button type="submit" class="gate-btn">블로그 도구 열기</button>
+    </form>
+
+    <div class="gate-status" aria-label="구성">
+      <div class="gate-chip"><span class="gi" aria-hidden="true">📷</span>사진 모자이크·정리<b class="gs">대기</b></div>
+      <div class="gate-chip"><span class="gi" aria-hidden="true">📝</span>원고 패턴 16 · 제목 16<b class="gs">대기</b></div>
+    </div>
+
+    <p class="gate-foot">비밀번호 원문은 저장하지 않습니다 · 사진은 브라우저 밖으로 나가지 않습니다</p>
+    <p class="gate-ver">카피온 블로그 도구 v1.0 · Cloudflare Workers 세션</p>
+    <p class="gate-links"><a href="../1/">← 통합 포털</a> · <a href="../counter/">카운터 보드</a> · <a href="../error/">에러코드 사전</a></p>
+  </main>
+</div>
+
+<!-- ============ 블로그 도구 ============ -->
+<div class="app" id="app" hidden>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#" id="brandHome" aria-label="카피온 블로그 도구 홈">
+        <img src="assets/img/copyon-logo.png" alt="copyOn 카피온">
+        <span class="brand-tag">블로그 도구</span>
+      </a>
+      <div class="topbar-right">
+        <nav class="pagenav" aria-label="다른 페이지로 이동">
+          <a class="pagenav-link" href="../1/" title="거래처·자료실·ERP 통합 포털">📁 통합 포털</a>
+          <a class="pagenav-link" href="../counter/" title="월별 검침 카운터·자동 수집 현황">📊 <span class="pn-long">카운터 보드</span><span class="pn-short">카운터</span></a>
+          <a class="pagenav-link" href="../error/" title="캐논 에러코드 사전·현장 해결사례">⚠️ 에러코드</a>
+        </nav>
+        <span class="today" id="todayLabel"></span>
+        <span class="env-pill" title="사진·원고는 브라우저 안에서만 처리됩니다">브라우저 처리 · 서버 업로드 없음</span>
+        <span class="who"><b>김정민</b><span>관리자</span></span>
+        <button type="button" class="logout" id="logoutBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3.2A1.8 1.8 0 0 1 20 5.8v12.4A1.8 1.8 0 0 1 18.2 20H15"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h9"/></svg>
+          <span>로그아웃</span>
+        </button>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="블로그 도구 단계">
+      <button class="tab is-active" role="tab" id="tab-photo" aria-controls="panel-photo" aria-selected="true" tabindex="0" data-tab="photo">
+        <span class="ti" aria-hidden="true">📷</span><span class="tl">① 사진 모자이크·정리</span><span class="tnum" id="tabNumPhotos">0장</span>
+      </button>
+      <button class="tab" role="tab" id="tab-writer" aria-controls="panel-writer" aria-selected="false" tabindex="-1" data-tab="writer">
+        <span class="ti" aria-hidden="true">📝</span><span class="tl">② 블로그 원고</span><span class="tnum" id="tabNumPattern">P1 · T2</span>
+      </button>
+      <button class="tab" role="tab" id="tab-export" aria-controls="panel-export" aria-selected="false" tabindex="-1" data-tab="export">
+        <span class="ti" aria-hidden="true">📦</span><span class="tl">③ 내보내기</span>
+      </button>
+    </nav>
+  </header>
+
+  <main class="page">
+
+    <!-- ================= ① 사진 모자이크·정리 ================= -->
+    <section class="panel" id="panel-photo" role="tabpanel" aria-labelledby="tab-photo" tabindex="0">
+      <div class="panel-head">
+        <div class="panel-head-text">
+          <h2>사진 모자이크·정리</h2>
+          <p class="panel-sub">사진을 여러 장 끌어다 놓거나 선택하면 <b>긴 변 1200px</b>로 자동 정리됩니다. 순서를 바꾸면 <b>[사진 N]</b> 번호가 다시 매겨지고, 그 번호 그대로 원고에 배치됩니다. 사진은 <b>브라우저 안에서만</b> 처리되고 서버로 올라가지 않습니다.</p>
+        </div>
+        <div class="head-chips">
+          <span class="month-state" id="badgePhotos">0장</span>
+          <span class="month-state" id="badgeMosaics">모자이크 0곳</span>
+        </div>
+      </div>
+
+      <div class="notice-card" role="note">
+        <div class="notice-row"><b class="notice-good">가릴 것</b><span>거래처·주변 상호, 간판, 이름·전화번호 등 개인정보</span></div>
+        <div class="notice-row"><b class="notice-keep">가리지 말 것</b><span>카피온 스티커·연락처(010-6822-9088)</span></div>
+      </div>
+
+      <div class="photo-layout">
+        <aside class="photo-side">
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="사진 끌어다 놓기 또는 선택">
+            <div class="dz-icon" aria-hidden="true">📷</div>
+            <b>사진 끌어다 놓기</b>
+            <span>또는 클릭해서 선택 (JPG·PNG 여러 장)</span>
+            <button type="button" class="btn btn-primary btn-sm" id="pickBtn">사진 선택</button>
+            <input type="file" id="fileInput" accept="image/jpeg,image/png" multiple hidden>
+          </div>
+
+          <div class="photo-list-head">
+            <b>사진 목록</b>
+            <span>드래그 또는 ↑↓로 순서 변경</span>
+          </div>
+          <ul class="photo-list" id="photoList" aria-label="업로드한 사진 목록"></ul>
+          <p class="side-note" id="photoEmpty">업로드한 사진이 없습니다.</p>
+          <p class="side-note side-note-tip">긴 변 1200px 이하 사진은 그대로 유지되고, 큰 사진만 줄여서 정리합니다.</p>
+        </aside>
+
+        <section class="editor-card" aria-label="사진 모자이크 편집">
+          <div class="editor-toolbar" role="toolbar" aria-label="모자이크 도구">
+            <div class="tool-group" role="group" aria-label="도구 선택">
+              <button type="button" class="tool-btn is-on" data-tool="rect" id="toolRect" aria-pressed="true">▭ 사각형</button>
+              <button type="button" class="tool-btn" data-tool="brush" id="toolBrush" aria-pressed="false">🖌 브러시</button>
+            </div>
+            <div class="tool-group" role="group" aria-label="모자이크 강도">
+              <button type="button" class="seg-btn" data-strength="weak" aria-pressed="false">약</button>
+              <button type="button" class="seg-btn is-on" data-strength="medium" aria-pressed="true">보통</button>
+              <button type="button" class="seg-btn" data-strength="strong" aria-pressed="false">강</button>
+            </div>
+            <label class="brush-size-wrap" for="brushSize">브러시 굵기
+              <input type="range" id="brushSize" min="12" max="90" step="2" value="44">
+              <span id="brushSizeVal">44</span>
+            </label>
+            <div class="tool-group tool-actions">
+              <button type="button" class="tool-btn" id="undoBtn" title="마지막 모자이크 되돌리기">↶ 되돌리기</button>
+              <button type="button" class="tool-btn" id="resetBtn" title="이 사진의 모자이크 모두 지우기">⟲ 초기화</button>
+              <button type="button" class="tool-btn" id="origBtn" aria-pressed="false" title="원본과 편집본 번갈아 보기">👁 원본 보기</button>
+              <button type="button" class="tool-btn tool-save" id="savePhotoBtn" title="현재 사진을 JPG로 저장">⬇ 이 사진 저장</button>
+            </div>
+          </div>
+
+          <div class="canvas-wrap" id="canvasWrap">
+            <canvas id="editCanvas" width="10" height="10" aria-label="모자이크 편집 캔버스"></canvas>
+            <div class="canvas-empty" id="canvasEmpty">
+              <b>사진을 선택하면 여기에서 모자이크를 편집할 수 있습니다.</b>
+              <span>사각형을 드래그하거나 브러시로 문질러 가리세요.</span>
+            </div>
+          </div>
+
+          <div class="editor-foot">
+            <span id="editorInfo">사진을 선택하세요</span>
+            <span class="mosaic-count" id="mosaicCount">모자이크 0곳</span>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ================= ② 블로그 원고 ================= -->
+    <section class="panel" id="panel-writer" role="tabpanel" aria-labelledby="tab-writer" tabindex="0" hidden>
+      <div class="writer-layout">
+        <!-- 입력 -->
+        <section class="input-card" aria-label="원고 입력">
+          <header class="card-head">
+            <h2>원고 입력</h2>
+            <span class="card-badge" id="dataBadge">패턴 16 · 제목 16 · 2026-12-28</span>
+          </header>
+
+          <div class="field">
+            <label for="inRegion">지역 / 동네</label>
+            <input type="text" id="inRegion" placeholder="예: 광주 수완, 나주 남평, 고흥" autocomplete="off">
+            <div class="chip-row" id="regionChips" aria-label="지역 추천"></div>
+          </div>
+
+          <div class="field">
+            <label for="inIndustry">업종</label>
+            <input type="text" id="inIndustry" placeholder="예: 학원, 제조 공장, 사무실" autocomplete="off">
+            <div class="chip-row" id="industryChips" aria-label="업종 추천"></div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="inModel">설치 기종</label>
+              <div class="select-wrap">
+                <select id="inModel"></select>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+              </div>
+            </div>
+            <div class="field">
+              <label for="inKeyword">대표 키워드 <span class="label-hint">비우면 자동</span></label>
+              <input type="text" id="inKeyword" placeholder="자동 생성" autocomplete="off">
+              <p class="field-hint" id="keywordHint">자동: 광주 수완 복합기 임대</p>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="inMemo">현장 포인트 메모 <span class="label-hint">한 줄에 하나씩 · 선택</span></label>
+            <textarea id="inMemo" rows="4" placeholder="예: 3층 엘리베이터 없음&#10;시험 기간에 출력이 몰림&#10;스캔 저장 폴더 세팅"></textarea>
+          </div>
+
+          <div class="field">
+            <label for="inPattern">패턴</label>
+            <div class="row-with-btn">
+              <div class="select-wrap grow">
+                <select id="inPattern"></select>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+              </div>
+              <button type="button" class="btn btn-recommend" id="btnRecommend">🎲 오늘 추천 패턴</button>
+            </div>
+            <div class="desc-box" id="patternDesc"></div>
+          </div>
+
+          <div class="field">
+            <label for="inTitleFormula">제목 공식</label>
+            <div class="select-wrap">
+              <select id="inTitleFormula"></select>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </div>
+            <p class="field-hint" id="titleRule"></p>
+          </div>
+
+          <div class="field">
+            <label id="feeModeLabel">금액 표기</label>
+            <div class="seg-row" role="group" aria-labelledby="feeModeLabel">
+              <button type="button" class="seg-btn seg-lg is-on" id="modeFeeExcluded" data-fee="excluded" aria-pressed="true">금액 제외 (상담 유도)</button>
+              <button type="button" class="seg-btn seg-lg" id="modeFeeIncluded" data-fee="included" aria-pressed="false">임대료·초과단가 포함</button>
+            </div>
+            <p class="field-hint" id="feeModeHint">후기·현장 글은 금액을 쓰지 않습니다. 검사기가 금액 표기를 잡아냅니다.</p>
+            <div class="fee-fields" id="feeFields" hidden>
+              <div class="field">
+                <label for="inFeeRent">월 임대료 <span class="label-hint">예: 10만 원부터</span></label>
+                <input type="text" id="inFeeRent" placeholder="예: 10만 원부터 (3년 약정, VAT 별도)" autocomplete="off">
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="inFeeBase">기본매수 <span class="label-hint">예: 흑백 3,000매·컬러 300매</span></label>
+                  <input type="text" id="inFeeBase" placeholder="예: 흑백 3,000매·컬러 300매" autocomplete="off">
+                </div>
+                <div class="field">
+                  <label for="inFeeOver">초과단가 <span class="label-hint">예: 흑백 10원·컬러 100원</span></label>
+                  <input type="text" id="inFeeOver" placeholder="예: 흑백 10원·컬러 100원" autocomplete="off">
+                </div>
+              </div>
+              <p class="field-hint">비워 두면 "요금은 상담에서 안내" 문구로 들어갑니다. 실제로 안내하는 조건만 적어 주세요.</p>
+            </div>
+          </div>
+
+          <button type="button" class="btn btn-primary btn-generate" id="btnGenerate">✨ 원고 생성</button>
+
+          <div class="rotation-info" id="rotationInfo"></div>
+        </section>
+
+        <!-- 결과 -->
+        <section class="result-card" aria-label="원고 결과">
+          <header class="card-head">
+            <h2>생성 결과</h2>
+            <span class="card-badge" id="resultMeta">아직 생성하지 않았습니다</span>
+          </header>
+
+          <div class="result-block">
+            <div class="block-head">
+              <label>제목 3안 <span class="label-hint">클릭하면 아래 제목 칸에 들어갑니다 · 45자 제한</span></label>
+            </div>
+            <ul class="title-options" id="titleOptions"></ul>
+          </div>
+
+          <div class="result-block">
+            <div class="block-head">
+              <label for="outTitle">선택한 제목</label>
+              <span class="char-count" id="titleCount">0 / 45자</span>
+            </div>
+            <div class="row-with-btn">
+              <input type="text" id="outTitle" class="title-input" maxlength="45" placeholder="원고를 생성하면 제목이 여기에 들어옵니다" autocomplete="off">
+              <button type="button" class="btn btn-ghost btn-sm" id="btnCopyTitle">제목 복사</button>
+            </div>
+          </div>
+
+          <div class="result-block">
+            <div class="block-head">
+              <label for="outBody">본문 <span class="label-hint">[사진 N] 자리를 확인하고 자유롭게 고쳐 쓰세요</span></label>
+              <span class="char-count" id="bodyCount">0자</span>
+            </div>
+            <textarea id="outBody" class="body-area" rows="24" placeholder="원고를 생성하면 본문이 여기에 들어옵니다. [사진 1] 자리에 번호에 맞는 사진을 넣으면 됩니다."></textarea>
+          </div>
+
+          <div class="result-block">
+            <div class="block-head">
+              <label for="outHashtags">해시태그</label>
+              <span class="char-count" id="tagCount">0개</span>
+            </div>
+            <textarea id="outHashtags" class="tag-area" rows="2" placeholder="#광주수완복합기임대 #캐논C5560i …"></textarea>
+          </div>
+
+          <div class="check-card" aria-live="polite">
+            <div class="check-head">
+              <b>🛡 실시간 금지어·규칙 검사</b>
+              <span class="check-chip" id="chkStatus">대기</span>
+            </div>
+            <ul class="check-list" id="chkList"></ul>
+          </div>
+
+          <details class="caution-details" id="cautionDetails">
+            <summary>이 패턴에서 조심할 것</summary>
+            <ul id="patternCautions"></ul>
+          </details>
+
+          <div class="result-actions">
+            <button type="button" class="btn btn-primary" id="btnCopyAll">📋 원고 복사</button>
+            <button type="button" class="btn btn-ghost" id="btnGoExport">📦 내보내기 →</button>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ================= ③ 내보내기 ================= -->
+    <section class="panel" id="panel-export" role="tabpanel" aria-labelledby="tab-export" tabindex="0" hidden>
+      <div class="panel-head">
+        <div class="panel-head-text">
+          <h2>내보내기</h2>
+          <p class="panel-sub">네이버 블로그에 붙여넣을 원고와 모자이크한 사진을 한 번에 내려받습니다. ZIP은 <b>브라우저 안에서 직접</b> 만들어지고 외부 서버·외부 라이브러리를 쓰지 않습니다.</p>
+        </div>
+      </div>
+
+      <div class="export-layout">
+        <section class="export-card" aria-label="내보내기 요약">
+          <h3>내보내기 요약</h3>
+          <dl class="summary-list" id="expSummary"></dl>
+          <div class="export-actions">
+            <button type="button" class="btn btn-primary" id="btnCopyAll2">📋 원고 복사</button>
+            <button type="button" class="btn btn-ghost" id="btnExpTxt">⬇ 원고 .txt 다운로드</button>
+            <button type="button" class="btn btn-navy" id="btnExpZip">🗜 원고 + 모자이크 사진 ZIP 다운로드</button>
+          </div>
+          <p class="export-note" id="expNote">ZIP 안에는 <b>원고.txt</b>(UTF-8 BOM)와 <b>01.jpg, 02.jpg…</b> 모자이크 사진이 번호 순서대로 들어갑니다. 사진이 없으면 원고.txt만 들어갑니다.</p>
+        </section>
+
+        <section class="export-card" aria-label="사진 목록">
+          <h3>사진 내보내기 <span class="label-hint" id="expPhotoCount">0장</span></h3>
+          <ul class="exp-photo-list" id="expPhotos"></ul>
+          <p class="side-note" id="expPhotoEmpty">사진을 먼저 올려 주세요. 사진별로 저장하거나 ZIP으로 한 번에 받을 수 있습니다.</p>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <footer class="appfoot">
+    <span>카피온 COPYON · 광주광역시 광산구 앰코로 21</span>
+    <span>010-6822-9088 · copy-on@naver.com</span>
+    <span class="foot-ver">블로그 도구 v1.0 · 사진·원고 브라우저 로컬 처리</span>
+  </footer>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
