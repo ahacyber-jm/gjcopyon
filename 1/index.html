@@ -113,6 +113,15 @@
         </div>
       </div>
 
+      <!-- 카운터 보드 내부 보기 탭: 검침 표 · 토너 보급 · 수집 로그 · 월별 요약 -->
+      <div class="cviews" role="tablist" aria-label="카운터 보기 전환">
+        <button type="button" class="cview is-on" role="tab" aria-selected="true" id="cviewSheet" data-cview="sheet">📋 검침 표</button>
+        <button type="button" class="cview" role="tab" aria-selected="false" id="cviewToner" data-cview="toner">🧴 토너 보급 <em id="cviewTonerBadge" hidden></em></button>
+        <button type="button" class="cview" role="tab" aria-selected="false" id="cviewLogs" data-cview="logs">🗂 수집 로그</button>
+        <button type="button" class="cview" role="tab" aria-selected="false" id="cviewMonthly" data-cview="monthly">📅 월별 요약</button>
+      </div>
+
+      <div class="cview-pane" id="cviewPaneSheet" data-cview-pane="sheet" role="tabpanel" aria-labelledby="cviewSheet">
       <div class="kpis" id="kpis"></div>
 
       <div class="alerts" id="alerts" aria-label="이번 달 확인할 일"></div>
@@ -195,6 +204,120 @@
       </div>
 
       <p class="sheet-note"><b>예시 데이터</b> 30곳이 처음 들어 있습니다 — 실제 거래처 정보로 바꾸려면 거래처를 눌러 <b>수정·삭제</b>하거나 CSV 가져오기를 쓰세요. 입력한 카운터는 서버(D1)에 자동 저장됩니다.</p>
+      </div><!-- /cviewPaneSheet -->
+
+      <!-- 토너 보급 (예상 소진 D-n) -->
+      <div class="cview-pane" id="cviewPaneToner" data-cview-pane="toner" role="tabpanel" aria-labelledby="cviewToner" hidden>
+        <section class="tv-board" aria-labelledby="tonerTitle">
+          <header class="tv-head">
+            <div>
+              <h3 id="tonerTitle"><span class="meter-dot" aria-hidden="true"></span>토너 보급 · 예상 소진 <span class="meter-tag">최근 30일 추이</span></h3>
+              <p class="tv-sub">최근 30일 자동 수집 토너 잔량의 변화로 색별 일평균 소모량과 예상 소진일(D-n)을 계산합니다. <b>잔량 20% 이하 또는 14일 내 소진 임박 기기</b>를 먼저 보여 드립니다.</p>
+            </div>
+            <div class="meter-head-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="tonerRefreshBtn">새로고침</button>
+            </div>
+          </header>
+          <div class="meter-chips" id="tonerChips" role="group" aria-label="토너 보급 상태 요약"></div>
+          <p class="meter-empty" id="tonerNotice" hidden></p>
+          <div class="tv-list" id="tonerList"></div>
+          <p class="meter-empty" id="tonerEmpty" hidden>아직 토너 잔량을 수집한 기기가 없습니다. 자동 수집이 시작되면 여기에 표시됩니다.</p>
+        </section>
+      </div>
+
+      <!-- 수집 로그 -->
+      <div class="cview-pane" id="cviewPaneLogs" data-cview-pane="logs" role="tabpanel" aria-labelledby="cviewLogs" hidden>
+        <section class="logs-board" aria-labelledby="logsTitle">
+          <header class="tv-head">
+            <div>
+              <h3 id="logsTitle"><span class="meter-dot" aria-hidden="true"></span>수집 로그 <span class="meter-tag">SNMP 수집 이력</span></h3>
+              <p class="tv-sub">기기별·날짜별 수집 이력입니다. 수집 시각 · 상태/경고 · 흑백/컬러/합계 · 토너 잔량 · 에이전트 버전을 확인하고 검색·필터할 수 있습니다.</p>
+            </div>
+            <div class="meter-head-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="logsRefreshBtn">새로고침</button>
+            </div>
+          </header>
+          <div class="logs-toolbar">
+            <div class="search" role="search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.6"/><path d="m16 16 4.2 4.2"/></svg>
+              <label class="sr-only" for="logSearch">수집 로그 검색</label>
+              <input id="logSearch" type="search" placeholder="거래처 · 기기 · 경고 검색">
+            </div>
+            <div class="logs-selects">
+              <label class="sr-only" for="logDevice">기기</label>
+              <select id="logDevice" aria-label="기기 선택"><option value="all">전체 기기</option></select>
+              <label class="sr-only" for="logPeriod">기간</label>
+              <select id="logPeriod" aria-label="기간 선택">
+                <option value="7">최근 7일</option>
+                <option value="30" selected>최근 30일</option>
+                <option value="90">최근 90일</option>
+                <option value="0">전체 기간</option>
+              </select>
+            </div>
+          </div>
+          <div class="filter-rows logs-filters">
+            <div class="chip-group" id="logFilters" role="group" aria-label="수집 상태 필터"></div>
+            <span class="logs-note" id="logCountNote"></span>
+          </div>
+          <div class="table-wrap" id="logsTableWrap" tabindex="0" aria-label="수집 로그 표 (옆으로 넘겨 전체 열 보기)">
+            <table class="sheet-table logs-table">
+              <thead>
+                <tr>
+                  <th scope="col">수집 시각</th>
+                  <th scope="col">거래처 · 기기</th>
+                  <th scope="col">상태 / 경고</th>
+                  <th scope="col" class="num">흑백</th>
+                  <th scope="col" class="num">컬러</th>
+                  <th scope="col" class="num">합계</th>
+                  <th scope="col">토너 잔량 K/C/M/Y</th>
+                  <th scope="col">에이전트</th>
+                </tr>
+              </thead>
+              <tbody id="logsBody"></tbody>
+            </table>
+            <p class="table-empty" id="logsEmpty" hidden>조건에 맞는 수집 기록이 없습니다.</p>
+          </div>
+          <div class="logs-cards" id="logsCards"></div>
+          <div class="table-foot">
+            <p class="table-count" id="logsCount"></p>
+            <div class="pager" id="logsPager" role="group" aria-label="수집 로그 페이지 이동"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 월별 요약 -->
+      <div class="cview-pane" id="cviewPaneMonthly" data-cview-pane="monthly" role="tabpanel" aria-labelledby="cviewMonthly" hidden>
+        <section class="ms-board" aria-labelledby="monthlyTitle">
+          <header class="tv-head">
+            <div>
+              <h3 id="monthlyTitle"><span class="meter-dot" aria-hidden="true"></span>월별 요약 <span class="meter-tag">사용량 · 청구</span></h3>
+              <p class="tv-sub">월별 전체 기기 사용량(흑백·컬러·합계), 초과요금, 청구합계를 한눈에 비교합니다. VAT 별도 · 초과 단가는 거래처별 설정을 따릅니다.</p>
+            </div>
+          </header>
+          <div class="ms-kpis" id="monthlyKpis"></div>
+          <div class="ms-chart" id="monthlyChart" aria-label="월별 사용매수 비교"></div>
+          <div class="table-wrap" id="monthlyTableWrap" tabindex="0" aria-label="월별 요약 표">
+            <table class="sheet-table ms-table">
+              <thead>
+                <tr>
+                  <th scope="col">월</th>
+                  <th scope="col">검침</th>
+                  <th scope="col" class="num">흑백 사용</th>
+                  <th scope="col" class="num">컬러 사용</th>
+                  <th scope="col" class="num">합계 사용</th>
+                  <th scope="col" class="num">초과요금</th>
+                  <th scope="col" class="num">청구합계<span>VAT 별도</span></th>
+                  <th scope="col" class="num">전월 대비</th>
+                </tr>
+              </thead>
+              <tbody id="monthlyBody"></tbody>
+            </table>
+            <p class="table-empty" id="monthlyEmpty" hidden>표시할 월별 자료가 없습니다.</p>
+          </div>
+          <div class="logs-cards ms-cards" id="monthlyCards"></div>
+          <p class="sheet-note" id="monthlyNote"></p>
+        </section>
+      </div>
     </section>
 
     <!-- ===== 자료실 ===== -->

@@ -98,7 +98,7 @@
     archive: [],
     logs: [],
     usage: null,
-    meter: { supported: false, devices: [], logs: [], now: '', month: '', loadedAt: '', needCounterPage: false },
+    meter: { supported: false, devices: [], logs: [], logs30: [], logs30Loaded: false, logs30Total: 0, now: '', month: '', loadedAt: '', needCounterPage: false },
     meterIssued: null,
     justAddedDocId: null
   };
@@ -325,6 +325,10 @@
       api('GET', '/api/meter/status').catch(function (err) {
         if (err && err.status === 403 && err.data && err.data.need_scope === 'counter') state.meter.needCounterPage = true;
         return null;
+      }),
+      api('GET', '/api/meter/logs?days=30&limit=1000').catch(function (err) {
+        if (err && err.status === 403 && err.data && err.data.need_scope === 'counter') state.meter.needCounterPage = true;
+        return null;
       })
     ]).then(function (res) {
       applyClients(res[0].clients || []);
@@ -333,6 +337,7 @@
       state.logs = res[3].logs || [];
       state.usage = res[4];
       applyMeterStatus(res[5]);
+      applyMeterHistory(res[6]);
       buildMonths();
     });
   }
@@ -569,7 +574,7 @@
     $$('.panel').forEach(function (p) {
       p.hidden = p.id !== 'panel-' + name;
     });
-    if (name === 'counter') renderMeter();
+    if (name === 'counter') { renderMeter(); renderCounterViews(); }
     if (name === 'erp') renderErp();
     if (name === 'archive') { renderDocs(); renderUsage(); }
     if (name === 'remote') renderRemote();
@@ -1203,11 +1208,20 @@
   function refreshMeter() {
     var btn = $('#meterRefreshBtn');
     if (btn) btn.disabled = true;
-    loadMeterStatus().then(function (res) {
-      if (btn) btn.disabled = false;
-      if (!res) { toast('자동 수집 현황을 불러오지 못했습니다.'); return; }
-      renderMeter();
-      toast('자동 수집 현황을 새로 불러왔습니다.');
+    return loadMeterStatus().then(function (res) {
+      if (!res) {
+        if (btn) btn.disabled = false;
+        toast('자동 수집 현황을 불러오지 못했습니다.');
+        return;
+      }
+      return loadMeterHistory().then(function () {
+        if (btn) btn.disabled = false;
+        clearLogCache();
+        if (counterView === 'logs') loadLogView(logView.days, true);
+        renderMeter();
+        renderCounterViews();
+        toast('자동 수집 현황을 새로 불러왔습니다.');
+      });
     });
   }
 
@@ -1711,6 +1725,722 @@
     }).catch(function (err) {
       toast('페이지 비밀번호 상태를 불러오지 못했습니다: ' + ((err && err.message) || ''));
     });
+  }
+
+  /* =========================================================
+     카운터 보드 보강 — 보기 탭(검침 표 · 토너 보급 · 수집 로그 · 월별 요약)
+     토너 예상 소진(D-n) · 수집 로그 · 월별 요약 (D1 meter_logs / counters / clients)
+     ========================================================= */
+  var TONER_WINDOW_DAYS = 30;
+  var TONER_LOW_PCT = 20;
+  var TONER_SOON_DAYS = 14;
+  var LOG_DELAY_HOURS = 30;
+  var TONER_COLORS = [
+    { key: 'K', label: '흑백' },
+    { key: 'C', label: '청록' },
+    { key: 'M', label: '자홍' },
+    { key: 'Y', label: '노랑' }
+  ];
+  var LOG_FILTERS = [
+    { key: 'all', label: '전체' },
+    { key: 'alert', label: '경고·오류' },
+    { key: 'delay', label: '지연' },
+    { key: 'ok', label: '정상' }
+  ];
+  var counterView = 'sheet';
+  var logView = {
+    days: 30, filter: 'all', q: '', device: 'all', page: 1, perPage: 15,
+    logs: [], total: 0, loaded: false, loading: false, error: '', cache: {}
+  };
+
+  function pctValue(v) {
+    if (v === null || v === undefined || v === '') return null;
+    var n = Number(v);
+    if (!isFinite(n)) return null;
+    return Math.max(0, Math.min(100, n));
+  }
+  function logTonerVal(log, key) { return pctValue(log['toner_' + key.toLowerCase()]); }
+  function logTimeMs(l) { var t = new Date(l.at).getTime(); return isFinite(t) ? t : 0; }
+  function logDateLabel(at) {
+    var d = new Date(at);
+    if (isNaN(d.getTime())) return '날짜 없음';
+    var wd = ['일', '월', '화', '수', '목', '금', '토'][d.getDay()];
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' (' + wd + ')';
+  }
+  function meterUnsupportedMessage() {
+    if (state.meter.needCounterPage) {
+      return '카운터 보드 전용 비밀번호가 설정되어 있어 자동 수집 자료는 <a href="../counter/" style="color:var(--navy); font-weight:700; text-decoration:underline">카운터 보드(/counter/)</a>에서 볼 수 있습니다.';
+    }
+    return '자동 수집 API가 연결되지 않아 표시할 자료가 없습니다.';
+  }
+
+  function applyMeterHistory(res) {
+    if (!res || res.ok === false) {
+      state.meter.logs30 = [];
+      state.meter.logs30Total = 0;
+      state.meter.logs30Loaded = false;
+      return;
+    }
+    state.meter.logs30 = res.logs || [];
+    state.meter.logs30Total = Number(res.total) || state.meter.logs30.length;
+    state.meter.logs30Loaded = true;
+  }
+  function loadMeterHistory() {
+    return api('GET', '/api/meter/logs?days=' + TONER_WINDOW_DAYS + '&limit=1000').then(function (res) {
+      applyMeterHistory(res);
+      return res;
+    }).catch(function () {
+      state.meter.logs30 = [];
+      state.meter.logs30Loaded = false;
+      return null;
+    });
+  }
+
+  /* ---------------- 보기 탭 전환 ---------------- */
+  function setCounterView(name) {
+    if (['sheet', 'toner', 'logs', 'monthly'].indexOf(name) < 0) name = 'sheet';
+    counterView = name;
+    $$('.cview').forEach(function (btn) {
+      var on = btn.getAttribute('data-cview') === name;
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $$('[data-cview-pane]').forEach(function (pane) {
+      pane.hidden = pane.getAttribute('data-cview-pane') !== name;
+    });
+    if (name === 'logs' && state.meter.supported && !logView.loaded && !logView.loading) {
+      loadLogView(logView.days);
+      return;
+    }
+    renderCounterViews();
+  }
+  function resetCounterViews() {
+    counterView = 'sheet';
+    logView.days = 30; logView.filter = 'all'; logView.q = ''; logView.device = 'all';
+    logView.page = 1; logView.logs = []; logView.total = 0; logView.loaded = false;
+    logView.loading = false; logView.error = ''; logView.cache = {};
+    var lp = $('#logPeriod'); if (lp) lp.value = '30';
+    var ls = $('#logSearch'); if (ls) ls.value = '';
+    $$('.cview').forEach(function (btn) {
+      var on = btn.getAttribute('data-cview') === 'sheet';
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $$('[data-cview-pane]').forEach(function (pane) {
+      pane.hidden = pane.getAttribute('data-cview-pane') !== 'sheet';
+    });
+  }
+  function renderCounterViews() {
+    updateTonerBadge();
+    if (counterView === 'toner') renderTonerView();
+    else if (counterView === 'logs') renderLogsView();
+    else if (counterView === 'monthly') renderMonthlyView();
+  }
+
+  /* ---------------- 토너 보급 · 예상 소진 D-n ---------------- */
+  function analyzeTonerDevices(devices, logs) {
+    var byDev = {};
+    (logs || []).forEach(function (l) {
+      if (l.status !== 'ok') return;
+      var hasAny = false;
+      TONER_COLORS.forEach(function (c) { if (logTonerVal(l, c.key) !== null) hasAny = true; });
+      if (!hasAny) return;
+      if (!byDev[l.device_id]) byDev[l.device_id] = [];
+      byDev[l.device_id].push(l);
+    });
+    Object.keys(byDev).forEach(function (id) {
+      byDev[id].sort(function (a, b) { return (logTimeMs(a) - logTimeMs(b)) || ((a.id || 0) - (b.id || 0)); });
+    });
+    var list = (devices || []).map(function (d) {
+      var rows = byDev[d.id] || [];
+      var colorInfo = {};
+      var ratedCount = 0;
+      var minDn = null, minDnColor = null, minPct = null, lowPct = false, critPct = false;
+      TONER_COLORS.forEach(function (c) {
+        var pts = [];
+        rows.forEach(function (l) {
+          var v = logTonerVal(l, c.key);
+          var t = logTimeMs(l);
+          if (v === null || !t) return;
+          pts.push({ t: t, v: v });
+        });
+        var curPct = pctValue(d.toner_pct ? d.toner_pct[c.key] : null);
+        if (curPct === null && pts.length) curPct = pts[pts.length - 1].v;
+        var info = {
+          key: c.key, label: c.label, pct: curPct, state: 'collecting', dn: null, daysLeft: null,
+          rate: null, spanDays: 0, readings: pts.length, delta: 0
+        };
+        if (curPct === null) { info.state = 'na'; colorInfo[c.key] = info; return; }
+        if (pts.length >= 2 && rows.length >= 3) {
+          /* 마지막 토너 교체(잔량 증가) 이후 구간만 일평균 계산에 쓴다 */
+          var start = 0;
+          for (var i = 1; i < pts.length; i++) {
+            if (pts[i].v > pts[i - 1].v + 2) start = i;
+          }
+          var seg = pts.slice(start);
+          if (seg.length >= 2) {
+            var spanDays = (seg[seg.length - 1].t - seg[0].t) / 86400000;
+            info.spanDays = spanDays;
+            var lastPct = seg[seg.length - 1].v;
+            info.pct = lastPct;
+            if (spanDays >= 0.5) {
+              var delta = seg[0].v - lastPct;
+              if (delta > 0) {
+                var rate = delta / spanDays;
+                var ageDays = Math.max(0, (Date.now() - seg[seg.length - 1].t) / 86400000);
+                var daysLeft = rate > 0 ? lastPct / rate - ageDays : null;
+                if (daysLeft !== null && daysLeft < 0) daysLeft = 0;
+                info.state = 'rated';
+                info.rate = rate;
+                info.delta = delta;
+                info.daysLeft = daysLeft;
+                info.dn = daysLeft === null ? null : Math.max(0, Math.floor(daysLeft + 1e-9));
+                ratedCount++;
+              } else {
+                info.state = 'stable';
+                info.rate = 0;
+              }
+            }
+          }
+        }
+        colorInfo[c.key] = info;
+        if (info.state === 'rated' && info.dn !== null && (minDn === null || info.dn < minDn)) {
+          minDn = info.dn; minDnColor = c.key;
+        }
+        if (info.pct !== null) {
+          if (minPct === null || info.pct < minPct) minPct = info.pct;
+          if (info.pct <= TONER_LOW_PCT) lowPct = true;
+          if (info.pct <= 10) critPct = true;
+        }
+      });
+      var urgent = lowPct || critPct || (minDn !== null && minDn <= TONER_SOON_DAYS);
+      var level = 'collecting';
+      if (rows.length === 0) level = 'nodata';
+      else if (urgent) level = (critPct || (minDn !== null && minDn <= 3)) ? 'crit' : 'soon';
+      else if (ratedCount > 0) level = 'ok';
+      var headline = '';
+      if (urgent) {
+        var urgentColor = null, urgentDn = null;
+        TONER_COLORS.forEach(function (c) {
+          var ci = colorInfo[c.key];
+          if (ci.dn !== null && (urgentDn === null || ci.dn < urgentDn)) { urgentDn = ci.dn; urgentColor = c.key; }
+        });
+        if (urgentColor !== null) headline = urgentColor + ' D-' + urgentDn;
+        else if (minPct !== null) headline = '잔량 ' + Math.round(minPct) + '%';
+      } else if (minDn !== null) {
+        headline = minDnColor + ' D-' + minDn;
+      }
+      return {
+        device: d, rows: rows, readings: rows.length, colors: colorInfo, ratedCount: ratedCount,
+        minDn: minDn, minDnColor: minDnColor, minPct: minPct, lowPct: lowPct, critPct: critPct,
+        urgent: urgent, level: level, headline: headline
+      };
+    });
+    list.sort(function (a, b) {
+      if (a.urgent !== b.urgent) return a.urgent ? -1 : 1;
+      if (a.urgent) {
+        var ad = a.minDn === null ? 999 : a.minDn, bd = b.minDn === null ? 999 : b.minDn;
+        if (ad !== bd) return ad - bd;
+        return (a.minPct === null ? 999 : a.minPct) - (b.minPct === null ? 999 : b.minPct);
+      }
+      var ar = a.ratedCount > 0 ? 0 : 1, br = b.ratedCount > 0 ? 0 : 1;
+      if (ar !== br) return ar - br;
+      return String(a.device.client_name || a.device.site || '').localeCompare(String(b.device.client_name || b.device.site || ''));
+    });
+    return list;
+  }
+
+  function updateTonerBadge() {
+    var badge = $('#cviewTonerBadge');
+    if (!badge) return;
+    if (!state.meter.supported) { badge.hidden = true; return; }
+    var analysis = analyzeTonerDevices(state.meter.devices, state.meter.logs30);
+    var urgent = analysis.filter(function (a) { return a.urgent; }).length;
+    if (urgent > 0) {
+      badge.hidden = false;
+      badge.textContent = String(urgent);
+      badge.classList.toggle('is-warn', !analysis.some(function (a) { return a.level === 'crit'; }));
+    } else {
+      badge.hidden = true;
+    }
+  }
+
+  function tonerRateText(ci, readings) {
+    if (ci.state === 'rated' && ci.dn !== null) {
+      return '일평균 ' + ci.rate.toFixed(1) + '% 소모 · ' + (Math.round(ci.spanDays * 10) / 10) + '일간 ' + Math.round(ci.delta) + '% 감소';
+    }
+    if (ci.state === 'stable') return '최근 30일 잔량 변화 없음(소모 미감지)';
+    if (ci.state === 'na') return '잔량 자료 없음';
+    if (readings === 0) return '정상 수집 기록 없음 — 현재 잔량만 표시';
+    if (readings < 3) return '이력 수집 중(' + readings + '건) — 일평균 계산 전';
+    return '수집 기간이 짧아 일평균 계산 전';
+  }
+
+  function tonerCardHtml(a) {
+    var d = a.device;
+    var title = d.linked ? (d.client_name || d.site || '거래처') : (d.site || '연결 대기 기기');
+    var sub = [d.model, d.serial || d.ip].filter(Boolean).join(' · ');
+    var badgeCls, badgeText;
+    if (a.level === 'crit') { badgeCls = 'is-danger'; badgeText = '소진 임박'; }
+    else if (a.level === 'soon') { badgeCls = 'is-warn'; badgeText = (a.minDn !== null && a.minDn <= TONER_SOON_DAYS) ? '보급 임박' : '잔량 주의'; }
+    else if (a.level === 'ok') { badgeCls = 'is-ok'; badgeText = '여유'; }
+    else if (a.level === 'nodata') { badgeCls = 'is-muted'; badgeText = '이력 없음'; }
+    else { badgeCls = 'is-muted'; badgeText = '이력 수집 중'; }
+
+    var colorsHtml = TONER_COLORS.map(function (c) {
+      var ci = a.colors[c.key];
+      var pct = ci.pct;
+      var lowCls = pct === null ? '' : (pct <= 10 ? ' is-crit' : (pct <= TONER_LOW_PCT ? ' is-low' : ''));
+      var dnHtml = '–', dnCls = '';
+      if (ci.state === 'rated' && ci.dn !== null) {
+        dnHtml = 'D-' + ci.dn;
+        if (ci.dn <= 3 || (pct !== null && pct <= 10)) dnCls = ' is-crit';
+        else if (ci.dn <= TONER_SOON_DAYS || (pct !== null && pct <= TONER_LOW_PCT)) dnCls = ' is-soon';
+      }
+      return '<div class="tv-color tv-' + c.key.toLowerCase() + lowCls + '">' +
+        '<span class="tc-name"><b>' + c.key + '</b>' + esc(c.label) + '</span>' +
+        '<span class="tc-bar"><i style="width:' + (pct === null ? 0 : pct) + '%"></i></span>' +
+        '<span class="tc-pct">' + (pct === null ? '–' : Math.round(pct) + '%') + '</span>' +
+        '<span class="tc-dn' + dnCls + '">' + dnHtml + '</span>' +
+        '<span class="tc-rate">' + esc(tonerRateText(ci, a.readings)) + '</span>' +
+      '</div>';
+    }).join('');
+
+    var lastAt = d.last_ok_at || d.last_at;
+    var metaBits = ['마지막 정상 수집 ' + meterTimeText(lastAt) + ' (' + meterAgeText(lastAt) + ')'];
+    if (a.readings) metaBits.push('최근 30일 정상 수집 ' + a.readings + '건');
+    if (a.headline) metaBits.push((a.urgent ? '가장 급한 색 ' : '예상 소진 ') + a.headline);
+
+    var note;
+    if (a.level === 'nodata') {
+      note = '최근 30일 정상 수집 기록이 없어 예상 소진일을 계산하지 않았습니다. 현재 잔량만 표시합니다.';
+    } else if (a.readings < 3) {
+      note = '이력 수집 중(' + a.readings + '건) — 일평균 소모량을 계산하려면 정상 수집이 3건 이상(12시간 이상 간격) 필요합니다. 현재 잔량만 정확히 표시합니다.';
+    } else if (a.ratedCount === 0 && !a.urgent) {
+      note = '최근 30일 잔량 감소가 감지되지 않아 예상 소진일을 계산하지 않았습니다.';
+    } else if (a.ratedCount > 0) {
+      note = '최근 30일 정상 수집 ' + a.readings + '건 기준 · 토너 교체(잔량 증가) 이후 구간만 계산했습니다.';
+    } else {
+      note = '최근 30일 정상 수집 ' + a.readings + '건 · 잔량 20% 이하라 소진일 계산 전에도 보급 대상으로 표시합니다.';
+    }
+    var cardCls = a.level === 'crit' ? ' is-urgent' : (a.level === 'soon' ? ' is-soon' : (a.level === 'ok' ? ' is-ok' : ''));
+    return '<article class="tv-card' + cardCls + '" data-toner-device="' + esc(d.id) + '">' +
+      '<div class="tv-card-head">' +
+        '<div class="tv-title"><b>' + esc(title) + '</b><span class="tv-model">' + esc(sub) + '</span></div>' +
+        '<span class="tv-badge ' + badgeCls + '">' + badgeText + '</span>' +
+      '</div>' +
+      '<p class="tv-meta">' + esc(metaBits.join(' · ')) + '</p>' +
+      '<div class="tv-colors">' + colorsHtml + '</div>' +
+      '<p class="tv-note">' + esc(note) + '</p>' +
+    '</article>';
+  }
+
+  function renderTonerView() {
+    var listEl = $('#tonerList');
+    if (!listEl) return;
+    var chipsEl = $('#tonerChips');
+    var emptyEl = $('#tonerEmpty');
+    var noticeEl = $('#tonerNotice');
+    if (!state.meter.supported) {
+      chipsEl.innerHTML = '';
+      listEl.innerHTML = '';
+      if (noticeEl) { noticeEl.hidden = true; noticeEl.innerHTML = ''; }
+      emptyEl.hidden = false;
+      emptyEl.innerHTML = meterUnsupportedMessage();
+      return;
+    }
+    var analysis = analyzeTonerDevices(state.meter.devices, state.meter.logs30);
+    var counts = { urgent: 0, low: 0, collecting: 0, total: analysis.length };
+    analysis.forEach(function (a) {
+      if (a.urgent) counts.urgent++;
+      if (a.lowPct) counts.low++;
+      if (a.level === 'collecting' || a.level === 'nodata') counts.collecting++;
+    });
+    chipsEl.innerHTML =
+      '<span class="alert-chip ' + (counts.urgent ? 'is-danger' : 'is-ok') + '">보급 임박(20%↓·14일 내) <b>' + counts.urgent + '</b></span>' +
+      '<span class="alert-chip ' + (counts.low ? 'is-warn' : 'is-ok') + '">잔량 20% 이하 <b>' + counts.low + '</b></span>' +
+      '<span class="alert-chip is-ok">이력 수집 중 <b>' + counts.collecting + '</b></span>' +
+      '<span class="alert-chip is-ok">전체 기기 <b>' + counts.total + '</b></span>' +
+      (state.meter.loadedAt ? '<span class="meter-stamp">불러온 시각 ' + meterTimeText(state.meter.loadedAt) + '</span>' : '');
+    if (noticeEl) {
+      if (!state.meter.logs30Loaded && analysis.length > 0) {
+        noticeEl.hidden = false;
+        noticeEl.textContent = '최근 30일 수집 이력(/api/meter/logs)을 불러오지 못했습니다. 현재 잔량만 표시합니다.';
+      } else {
+        noticeEl.hidden = true;
+        noticeEl.textContent = '';
+      }
+    }
+    listEl.innerHTML = analysis.map(tonerCardHtml).join('');
+    emptyEl.hidden = analysis.length > 0;
+    emptyEl.textContent = '아직 토너 잔량을 수집한 기기가 없습니다. 자동 수집이 시작되면 여기에 표시됩니다.';
+  }
+
+  /* ---------------- 수집 로그 ---------------- */
+  function logStateInfo(l) {
+    var raw = String(l.status || '');
+    var alertLevel = String(l.alert_level || 'ok');
+    var hasMsg = !!String(l.alert_summary || '').trim();
+    if (raw === 'ok') {
+      if (alertLevel === 'danger' || alertLevel === 'warn' || hasMsg) {
+        return { kind: 'warn', label: '경고', statusText: '정상 수집 · 경고', alert: true, cls: 'is-warn' };
+      }
+      return { kind: 'ok', label: '정상', statusText: '정상', alert: false, cls: 'is-ok' };
+    }
+    var label = raw === 'unreachable' ? '접속 불가' : raw === 'unauthorized' ? '토큰 불일치' : raw === 'error' ? '수집 오류' : (raw || '오류');
+    return { kind: 'error', label: label, statusText: label, alert: true, cls: 'is-danger' };
+  }
+  function annotateLogDelays(logs) {
+    var byDev = {};
+    (logs || []).forEach(function (l) {
+      if (!byDev[l.device_id]) byDev[l.device_id] = [];
+      byDev[l.device_id].push(l);
+    });
+    Object.keys(byDev).forEach(function (id) {
+      var arr = byDev[id].sort(function (a, b) { return (logTimeMs(a) - logTimeMs(b)) || ((a.id || 0) - (b.id || 0)); });
+      for (var i = 1; i < arr.length; i++) {
+        var gapH = (logTimeMs(arr[i]) - logTimeMs(arr[i - 1])) / 3600000;
+        arr[i]._prevGapH = gapH;
+        if (gapH >= LOG_DELAY_HOURS) arr[i]._delayH = gapH;
+      }
+    });
+  }
+  function clearLogCache() {
+    logView.cache = {};
+    logView.logs = [];
+    logView.total = 0;
+    logView.loaded = false;
+    logView.loading = false;
+    logView.error = '';
+  }
+  function loadLogView(days, force) {
+    days = Number(days);
+    if (isNaN(days)) days = 30;
+    var lv = logView;
+    if (!force && lv.cache[days]) {
+      lv.logs = lv.cache[days].logs;
+      lv.total = lv.cache[days].total;
+      lv.loaded = true; lv.loading = false; lv.error = '';
+      renderCounterViews();
+      return Promise.resolve(lv.logs);
+    }
+    lv.loading = true; lv.loaded = false; lv.error = '';
+    renderCounterViews();
+    return api('GET', '/api/meter/logs?days=' + days + '&limit=1000').then(function (res) {
+      var logs = (res && res.logs) || [];
+      annotateLogDelays(logs);
+      lv.cache[days] = { logs: logs, total: Number(res && res.total) || logs.length };
+      lv.logs = logs;
+      lv.total = Number(res && res.total) || logs.length;
+      lv.loading = false; lv.loaded = true;
+      renderCounterViews();
+      return logs;
+    }).catch(function (err) {
+      lv.loading = false; lv.loaded = true; lv.logs = []; lv.total = 0;
+      lv.error = (err && err.message) || '수집 로그를 불러오지 못했습니다.';
+      renderCounterViews();
+      return [];
+    });
+  }
+  function syncLogDeviceOptions() {
+    var sel = $('#logDevice');
+    if (!sel) return;
+    var lv = logView;
+    var devMap = {};
+    (state.meter.devices || []).forEach(function (d) {
+      devMap[d.id] = { name: d.client_name || d.site || '연결 대기 기기', sub: d.serial || d.model || '' };
+    });
+    (lv.logs || []).forEach(function (l) {
+      if (!devMap[l.device_id]) {
+        var nm = l.client_name || l.dev_site || (l.device_id.indexOf('unauthorized|') === 0 ? '권한 없음 기기' : '연결 대기 기기');
+        devMap[l.device_id] = { name: nm, sub: l.dev_serial || l.dev_model || '' };
+      }
+    });
+    var ids = Object.keys(devMap).sort(function (a, b) {
+      return String(devMap[a].name).localeCompare(String(devMap[b].name)) || String(a).localeCompare(String(b));
+    });
+    var sig = ids.join('|');
+    if (sel.getAttribute('data-sig') === sig) {
+      if (ids.indexOf(lv.device) < 0) lv.device = 'all';
+      sel.value = lv.device;
+      return;
+    }
+    sel.setAttribute('data-sig', sig);
+    if (ids.indexOf(lv.device) < 0) lv.device = 'all';
+    sel.innerHTML = '<option value="all">전체 기기</option>' + ids.map(function (id) {
+      var dv = devMap[id];
+      return '<option value="' + esc(id) + '"' + (lv.device === id ? ' selected' : '') + '>' +
+        esc(dv.name + (dv.sub ? ' · ' + dv.sub : '')) + '</option>';
+    }).join('');
+    sel.value = lv.device;
+  }
+  function logSearchHay(l) {
+    var info = logStateInfo(l);
+    return [l.client_name, l.dev_site, l.dev_name, l.dev_serial, l.dev_model, l.device_id, l.host,
+      l.agent_version, l.alert_summary, l.note, info.label, l.status].join(' ').toLowerCase();
+  }
+  function logScopeLogs() {
+    var q = String(logView.q || '').trim().toLowerCase();
+    return (logView.logs || []).filter(function (l) {
+      if (logView.device !== 'all' && l.device_id !== logView.device) return false;
+      if (q && logSearchHay(l).indexOf(q) < 0) return false;
+      return true;
+    });
+  }
+  function logMatchesFilter(l, key) {
+    var alert = logStateInfo(l).alert;
+    var delayed = l._delayH >= LOG_DELAY_HOURS;
+    if (key === 'alert') return alert;
+    if (key === 'delay') return delayed;
+    if (key === 'ok') return !alert && !delayed;
+    return true;
+  }
+  function logTonerPills(l) {
+    return '<div class="log-toners">' + TONER_COLORS.map(function (c) {
+      var v = pctValue(l['toner_' + c.key.toLowerCase()]);
+      if (v === null) return '<span class="is-na">' + c.key + ' –</span>';
+      var cls = v <= 10 ? 'is-crit' : (v <= TONER_LOW_PCT ? 'is-low' : '');
+      return '<span' + (cls ? ' class="' + cls + '"' : '') + '>' + c.key + ' ' + Math.round(v) + '%</span>';
+    }).join('') + '</div>';
+  }
+  function logBadgesHtml(l) {
+    var info = logStateInfo(l);
+    var html = '<span class="log-badge ' + info.cls + '">' + esc(info.label) + '</span>';
+    if (l._delayH >= LOG_DELAY_HOURS) html += ' <span class="log-badge is-delay">지연 +' + Math.round(l._delayH) + 'h</span>';
+    return html;
+  }
+  function logRowHtml(l) {
+    var devTitle = l.client_name || l.dev_site || (l.device_id.indexOf('unauthorized|') === 0 ? '권한 없음 기기' : '연결 대기 기기');
+    var devSub = [l.dev_model || l.dev_name, l.dev_serial || l.device_id].filter(Boolean).join(' · ');
+    var alertLine = l.alert_summary ? '<span class="log-alert">⚠ ' + esc(l.alert_summary) + '</span>' : '';
+    var noteLine = (l.note && l.note !== l.alert_summary) ? '<span class="log-note">' + esc(l.note) + '</span>' : '';
+    return '<tr>' +
+      '<td><span class="log-main">' + meterTimeText(l.at) + '</span></td>' +
+      '<td><span class="log-main">' + esc(devTitle) + '</span><span class="log-sub">' + esc(devSub) + '</span></td>' +
+      '<td>' + logBadgesHtml(l) + alertLine + noteLine + '</td>' +
+      '<td class="num">' + num(l.mono) + '</td>' +
+      '<td class="num">' + num(l.color) + '</td>' +
+      '<td class="num"><b>' + num(l.total) + '</b></td>' +
+      '<td>' + logTonerPills(l) + '</td>' +
+      '<td><span class="log-agent">' + (l.agent_version ? 'v' + esc(l.agent_version) : '–') +
+        (l.host ? '<span class="log-sub">' + esc(l.host) + '</span>' : '') + '</span></td>' +
+    '</tr>';
+  }
+  function logCardHtml(l) {
+    var devTitle = l.client_name || l.dev_site || (l.device_id.indexOf('unauthorized|') === 0 ? '권한 없음 기기' : '연결 대기 기기');
+    var devSub = [l.dev_model || l.dev_name, l.dev_serial].filter(Boolean).join(' · ');
+    var alertLine = l.alert_summary ? '<p class="log-alert" style="max-width:none">⚠ ' + esc(l.alert_summary) + '</p>' : '';
+    var noteLine = (l.note && l.note !== l.alert_summary) ? '<p class="log-note" style="max-width:none">' + esc(l.note) + '</p>' : '';
+    return '<article class="log-card">' +
+      '<div class="log-card-top">' +
+        '<div class="log-card-title"><b>' + esc(devTitle) + '</b><span>' + esc(devSub) + '</span></div>' +
+        '<span class="log-card-time">' + meterTimeText(l.at) + '</span>' +
+      '</div>' +
+      '<div style="margin-top:5px">' + logBadgesHtml(l) + '</div>' +
+      alertLine + noteLine +
+      '<div class="log-card-counters"><span>흑백 <b>' + num(l.mono) + '</b></span><span>컬러 <b>' + num(l.color) + '</b></span><span>합계 <b>' + num(l.total) + '</b></span>' +
+        '<span>에이전트 <b>' + (l.agent_version ? 'v' + esc(l.agent_version) : '–') + '</b></span></div>' +
+      '<div class="log-card-foot">' + logTonerPills(l) + '</div>' +
+    '</article>';
+  }
+  function renderLogsPager(pages) {
+    var html = '';
+    html += '<button type="button" class="pg pg-arrow" data-logpage="' + (logView.page - 1) + '" aria-label="이전 페이지"' + (logView.page === 1 ? ' disabled' : '') + '>' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>';
+    for (var i = 1; i <= pages; i++) {
+      html += '<button type="button" class="pg' + (i === logView.page ? ' is-on' : '') + '" data-logpage="' + i + '"' +
+        (i === logView.page ? ' aria-current="page"' : '') + '>' + i + '</button>';
+    }
+    html += '<button type="button" class="pg pg-arrow" data-logpage="' + (logView.page + 1) + '" aria-label="다음 페이지"' + (logView.page === pages ? ' disabled' : '') + '>' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>';
+    $('#logsPager').innerHTML = pages > 1 ? html : '';
+  }
+  function renderLogsView() {
+    var body = $('#logsBody');
+    if (!body) return;
+    var lv = logView;
+    var empty = $('#logsEmpty');
+    var cards = $('#logsCards');
+    var note = $('#logCountNote');
+    var filtersBox = $('#logFilters');
+    var countEl = $('#logsCount');
+    if (!state.meter.supported) {
+      filtersBox.innerHTML = '';
+      body.innerHTML = '';
+      cards.innerHTML = '';
+      var sel0 = $('#logDevice');
+      if (sel0) { sel0.innerHTML = '<option value="all">전체 기기</option>'; sel0.value = 'all'; }
+      empty.hidden = false;
+      empty.innerHTML = meterUnsupportedMessage();
+      countEl.textContent = '';
+      $('#logsPager').innerHTML = '';
+      if (note) note.textContent = '';
+      return;
+    }
+    syncLogDeviceOptions();
+    var scope = logScopeLogs();
+    var counts = { all: scope.length, alert: 0, delay: 0, ok: 0 };
+    scope.forEach(function (l) {
+      var a = logStateInfo(l).alert;
+      var d = l._delayH >= LOG_DELAY_HOURS;
+      if (a) counts.alert++;
+      if (d) counts.delay++;
+      if (!a && !d) counts.ok++;
+    });
+    filtersBox.innerHTML = LOG_FILTERS.map(function (f) {
+      return '<button type="button" class="chip' + (lv.filter === f.key ? ' is-on' : '') + '" data-logfilter="' + f.key + '" aria-pressed="' + (lv.filter === f.key) + '">' +
+        f.label + ' <em>' + counts[f.key] + '</em></button>';
+    }).join('');
+
+    if (lv.loading) {
+      body.innerHTML = '';
+      cards.innerHTML = '';
+      empty.hidden = false;
+      empty.textContent = '수집 로그를 불러오는 중…';
+      countEl.textContent = '';
+      $('#logsPager').innerHTML = '';
+      if (note) note.textContent = '';
+      return;
+    }
+    if (lv.error) {
+      body.innerHTML = '';
+      cards.innerHTML = '';
+      empty.hidden = false;
+      empty.textContent = lv.error;
+      countEl.textContent = '';
+      $('#logsPager').innerHTML = '';
+      if (note) note.textContent = '';
+      return;
+    }
+    var list = scope.filter(function (l) { return logMatchesFilter(l, lv.filter); });
+    var pages = Math.max(1, Math.ceil(list.length / lv.perPage));
+    if (lv.page > pages) lv.page = pages;
+    if (lv.page < 1) lv.page = 1;
+    var start = (lv.page - 1) * lv.perPage;
+    var pageRows = list.slice(start, start + lv.perPage);
+
+    empty.hidden = list.length > 0;
+    empty.textContent = '조건에 맞는 수집 기록이 없습니다. 기간·기기·검색어를 바꿔 보세요.';
+    var html = '';
+    var cardsHtml = '';
+    var lastDate = '';
+    pageRows.forEach(function (l) {
+      var d = new Date(l.at);
+      var key = isNaN(d.getTime()) ? '–' : (d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()));
+      if (key !== lastDate) {
+        lastDate = key;
+        var dayCount = pageRows.filter(function (x) {
+          var d2 = new Date(x.at);
+          return !isNaN(d2.getTime()) && (d2.getFullYear() + '-' + pad(d2.getMonth() + 1) + '-' + pad(d2.getDate())) === key;
+        }).length;
+        html += '<tr class="log-date-row"><td colspan="8">' + logDateLabel(l.at) + ' · ' + dayCount + '건</td></tr>';
+      }
+      html += logRowHtml(l);
+      cardsHtml += logCardHtml(l);
+    });
+    body.innerHTML = html;
+    cards.innerHTML = cardsHtml;
+    var from = list.length ? start + 1 : 0;
+    var to = Math.min(start + lv.perPage, list.length);
+    countEl.innerHTML = '수집 기록 <b>' + num(list.length) + '</b>건 중 <b>' + num(from) + '–' + num(to) + '</b> 표시' +
+      (lv.total > lv.logs.length ? ' · 최근 ' + num(lv.logs.length) + '건만 불러옴' : '') +
+      ' · ' + (lv.days === 0 ? '전체 기간' : '최근 ' + lv.days + '일');
+    renderLogsPager(pages);
+    if (note) note.textContent = '지연 = 같은 기기 이전 수집과 ' + LOG_DELAY_HOURS + '시간 이상 간격';
+  }
+
+  /* ---------------- 월별 요약 ---------------- */
+  function monthlySummaryList() {
+    var cur = kstMonth();
+    var months = state.months.slice().sort();
+    var withData = months.filter(function (m) {
+      if (m === cur) return true;
+      return state.clients.some(function (c) {
+        var row = c.counterRows ? c.counterRows[m] : null;
+        return !!(row && ((row.curr_bw !== null && row.curr_bw !== undefined) || (row.curr_color !== null && row.curr_color !== undefined)));
+      });
+    });
+    if (!withData.length) withData = [cur];
+    return withData.map(function (m) {
+      var rows = state.clients.map(function (c) { return calcRow(c, m); });
+      var done = rows.filter(function (r) { return r.done; });
+      var bw = 0, color = 0, overFee = 0, overCount = 0, revenue = 0;
+      done.forEach(function (r) { bw += r.used.bw; color += r.used.color; });
+      rows.forEach(function (r) {
+        overFee += r.overFee || 0;
+        if (r.overFee > 0) overCount++;
+        revenue += r.done ? r.total : r.client.rent;
+      });
+      return {
+        month: m, total: rows.length, done: done.length, missing: rows.length - done.length,
+        bw: bw, color: color, sum: bw + color, overFee: overFee, overCount: overCount, revenue: revenue
+      };
+    });
+  }
+  function monthlyDeltaHtml(s, prevS) {
+    if (!prevS || prevS.sum <= 0 || s.done === 0) return '<span class="delta flat">–</span>';
+    var pct = Math.round((s.sum - prevS.sum) / prevS.sum * 1000) / 10;
+    var cls = pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
+    var arrow = pct > 0 ? '▲' : pct < 0 ? '▼' : '–';
+    return '<span class="delta ' + cls + '">' + arrow + ' ' + Math.abs(pct).toFixed(0) + '%</span>';
+  }
+  function renderMonthlyView() {
+    var kp = $('#monthlyKpis');
+    if (!kp) return;
+    var stats = monthlySummaryList();
+    var latest = stats[stats.length - 1];
+    var revNote = latest.missing ? '미입력 ' + latest.missing + '곳은 기본료 기준' : '모든 거래처 검침 완료';
+    kp.innerHTML =
+      '<div class="ms-kpi"><span>총 사용매수 · ' + monthLabel(latest.month) + '</span><b>' + num(latest.sum) + '<small>매</small></b>' +
+        '<small>흑백 ' + num(latest.bw) + ' · 컬러 ' + num(latest.color) + ' (검침 완료 ' + latest.done + '/' + latest.total + ')</small></div>' +
+      '<div class="ms-kpi is-accent"><span>청구합계 (예상)</span><b>' + num(latest.revenue) + '<small>원</small></b>' +
+        '<small>VAT 별도 · ' + esc(revNote) + '</small></div>' +
+      '<div class="ms-kpi"><span>초과요금</span><b>' + num(latest.overFee) + '<small>원</small></b>' +
+        '<small>초과 발생 ' + latest.overCount + '곳</small></div>' +
+      '<div class="ms-kpi"><span>검침 완료</span><b>' + latest.done + '<small>/ ' + latest.total + '곳</small></b>' +
+        '<small>' + (latest.missing ? '미입력 ' + latest.missing + '곳' : '모두 완료') + '</small></div>';
+
+    var chartStats = stats.slice(-6);
+    var maxSum = Math.max.apply(null, chartStats.map(function (s) { return s.sum; }).concat([1]));
+    $('#monthlyChart').innerHTML = chartStats.map(function (s) {
+      var h = Math.max(4, Math.round(s.sum / maxSum * 110));
+      return '<div class="ms-col' + (s.month === state.month ? ' is-now' : '') + (s.done ? '' : ' is-empty') + '">' +
+        '<span class="ms-val">' + num(s.sum) + '매</span>' +
+        '<span class="ms-bar-wrap"><span class="ms-bar" style="height:' + h + 'px"></span></span>' +
+        '<span class="ms-lab">' + Number(s.month.split('-')[1]) + '월</span>' +
+        '<span class="ms-sub">' + num(s.revenue) + '원</span></div>';
+    }).join('');
+
+    var rows = stats.slice().reverse();
+    var bodyHtml = '';
+    var cardsHtml = '';
+    rows.forEach(function (s, idx) {
+      var prevS = rows[idx + 1] || null;
+      var dHtml = monthlyDeltaHtml(s, prevS);
+      var closed = monthClosed(s.month);
+      var isNow = s.month === state.month;
+      bodyHtml += '<tr' + (isNow ? ' class="is-now"' : '') + '>' +
+        '<td><div class="ms-month"><b>' + monthLabel(s.month) + '</b><small>' + (closed ? '마감' : '진행 중') + '</small></div></td>' +
+        '<td>' + s.done + ' / ' + s.total + (s.missing ? '<span class="log-sub">미입력 ' + s.missing + '곳</span>' : '') + '</td>' +
+        '<td class="num">' + num(s.bw) + '</td>' +
+        '<td class="num">' + num(s.color) + '</td>' +
+        '<td class="num"><b>' + num(s.sum) + '</b></td>' +
+        '<td class="num">' + (s.overFee ? num(s.overFee) : '–') + '</td>' +
+        '<td class="num"><span class="total-amt">' + num(s.revenue) + '</span></td>' +
+        '<td class="num">' + dHtml + '</td></tr>';
+      cardsHtml += '<article class="ms-card' + (isNow ? ' is-now' : '') + '">' +
+        '<div class="ms-card-top"><b>' + monthLabel(s.month) + '</b><span class="delta ' + (closed ? 'flat' : 'up') + '">' + (closed ? '마감' : '진행 중') + '</span></div>' +
+        '<div class="ms-card-grid">' +
+          '<span>사용매수 <b>' + num(s.sum) + '매</b> (흑 ' + num(s.bw) + ' / 컬러 ' + num(s.color) + ')</span>' +
+          '<span>검침 <b>' + s.done + ' / ' + s.total + '</b></span>' +
+          '<span>초과요금 <b>' + (s.overFee ? num(s.overFee) + '원' : '–') + '</b></span>' +
+          '<span>청구합계 <b>' + num(s.revenue) + '원</b> ' + (prevS ? dHtml : '') + '</span>' +
+        '</div></article>';
+    });
+    $('#monthlyBody').innerHTML = bodyHtml;
+    $('#monthlyCards').innerHTML = cardsHtml;
+    $('#monthlyNote').innerHTML = '사용매수는 검침을 마친 거래처의 합계이고 미입력 거래처는 사용매수에서 제외했습니다. ' +
+      '청구합계는 검침 완료 거래처는 계산값, 미입력 거래처는 기본료로 잡은 예상 금액입니다(VAT 별도).';
   }
 
   /* =========================================================
@@ -2310,6 +3040,7 @@
     renderMeter();
     renderFilters();
     renderTable();
+    renderCounterViews();
     renderDocCats();
     renderDocs();
     renderUsage();
@@ -2341,7 +3072,8 @@
       closeDrawer();
       state.clients = []; state.clientsById = {}; state.counters = {}; state.months = [];
       state.archive = []; state.logs = []; state.usage = null; state.month = null;
-      state.meter = { supported: false, devices: [], logs: [], now: '', month: '', loadedAt: '' };
+      state.meter = { supported: false, devices: [], logs: [], logs30: [], logs30Loaded: false, logs30Total: 0, now: '', month: '', loadedAt: '', needCounterPage: false };
+      resetCounterViews();
       state.meterIssued = null;
       state.drawerId = null; state.justAddedDocId = null;
       showGate('');
@@ -2382,6 +3114,7 @@
       renderFilters();
       renderTable();
       updateChips();
+      renderCounterViews();
       if (state.tab === 'erp') renderErp();
       if (state.drawerId) renderDrawer(state.drawerId);
       toast(monthLabel(state.month) + (monthClosed(state.month) ? ' · 마감된 달 (읽기 전용)' : ' · 검침 진행'));
@@ -2396,6 +3129,21 @@
 
     /* 클릭 위임 */
     document.addEventListener('click', function (e) {
+      var cviewBtn = e.target.closest('[data-cview]');
+      if (cviewBtn) { setCounterView(cviewBtn.getAttribute('data-cview')); return; }
+      var logFilterBtn = e.target.closest('[data-logfilter]');
+      if (logFilterBtn) { logView.filter = logFilterBtn.getAttribute('data-logfilter'); logView.page = 1; renderCounterViews(); return; }
+      var logPageBtn = e.target.closest('[data-logpage]');
+      if (logPageBtn) {
+        var lp = parseInt(logPageBtn.getAttribute('data-logpage'), 10);
+        if (!isNaN(lp)) {
+          logView.page = lp;
+          renderCounterViews();
+          var lwrap = $('#logsTableWrap');
+          if (lwrap) lwrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return;
+      }
       var chip = e.target.closest('[data-status]');
       if (chip) {
         state.status = chip.getAttribute('data-status');
@@ -2549,6 +3297,30 @@
     $('#exportBtn').addEventListener('click', exportCsv);
     $('#meterRefreshBtn').addEventListener('click', refreshMeter);
     $('#meterConfigBtn').addEventListener('click', openMeterConfig);
+
+    /* 보강 보기 탭: 토너 보급 · 수집 로그 · 월별 요약 */
+    var logSearchEl = $('#logSearch');
+    if (logSearchEl) logSearchEl.addEventListener('input', debounce(function () {
+      logView.q = this.value;
+      logView.page = 1;
+      renderCounterViews();
+    }, 180));
+    var logDeviceEl = $('#logDevice');
+    if (logDeviceEl) logDeviceEl.addEventListener('change', function () {
+      logView.device = this.value;
+      logView.page = 1;
+      renderCounterViews();
+    });
+    var logPeriodEl = $('#logPeriod');
+    if (logPeriodEl) logPeriodEl.addEventListener('change', function () {
+      logView.days = Number(this.value);
+      logView.page = 1;
+      loadLogView(logView.days);
+    });
+    var tonerRefreshBtn = $('#tonerRefreshBtn');
+    if (tonerRefreshBtn) tonerRefreshBtn.addEventListener('click', refreshMeter);
+    var logsRefreshBtn = $('#logsRefreshBtn');
+    if (logsRefreshBtn) logsRefreshBtn.addEventListener('click', refreshMeter);
     $('#addDocBtn').addEventListener('click', openAddDoc);
     $('#docSearch').addEventListener('input', debounce(function () {
       state.docQ = this.value;
