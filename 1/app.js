@@ -2007,13 +2007,15 @@
     }).join('');
 
     var lastAt = d.last_ok_at || d.last_at;
-    var metaBits = ['마지막 정상 수집 ' + meterTimeText(lastAt) + ' (' + meterAgeText(lastAt) + ')'];
+    var metaBits = [(d.last_ok_at ? '마지막 정상 수집 ' : '마지막 수집 ') + meterTimeText(lastAt) + ' (' + meterAgeText(lastAt) + ')'];
     if (a.readings) metaBits.push('최근 30일 정상 수집 ' + a.readings + '건');
     if (a.headline) metaBits.push((a.urgent ? '가장 급한 색 ' : '예상 소진 ') + a.headline);
 
     var note;
     if (a.level === 'nodata') {
-      note = '최근 30일 정상 수집 기록이 없어 예상 소진일을 계산하지 않았습니다. 현재 잔량만 표시합니다.';
+      var anyPct = TONER_COLORS.some(function (c) { return a.colors[c.key].pct !== null; });
+      note = '최근 30일 정상 수집 기록이 없어 예상 소진일을 계산하지 않았습니다. ' +
+        (anyPct ? '현재 잔량만 표시합니다.' : '정상 수집이 들어오면 잔량과 예상 소진일을 보여 드립니다.');
     } else if (a.readings < 3) {
       note = '이력 수집 중(' + a.readings + '건) — 일평균 소모량을 계산하려면 정상 수집이 3건 이상(12시간 이상 간격) 필요합니다. 현재 잔량만 정확히 표시합니다.';
     } else if (a.ratedCount === 0 && !a.urgent) {
