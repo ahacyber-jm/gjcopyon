@@ -1289,3 +1289,30 @@ svg{width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; s
   .ms-kpi b{font-size:17px}
   .logs-board .table-foot,.ms-board .table-foot{padding:8px 0 0}
 }
+
+/* =========================================================
+   관리번호 배지 (스티커용 · 예: CO-015, CO-015-A)
+   ========================================================= */
+.manage-badge{
+  display:inline-flex; align-items:center; flex:none;
+  padding:2px 7px; border-radius:6px;
+  background:#FFF6E5; border:1px solid #EBD6A8;
+  font-size:11px; font-weight:800; letter-spacing:.02em; line-height:1.35;
+  color:#7A4E00; font-variant-numeric:tabular-nums; white-space:nowrap;
+  vertical-align:middle;
+}
+.manage-badge--sm{font-size:10px; padding:1px 5px; border-radius:5px; margin-left:4px}
+.client-line{display:flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap}
+.client-line .client-name{min-width:0}
+.mc-name-line{display:flex; align-items:center; gap:6px; min-width:0}
+.mc-name-line b{min-width:0; flex:0 1 auto}
+.tv-name-line{display:flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap}
+.log-card-name{display:flex; align-items:center; gap:4px; flex-wrap:wrap; min-width:0}
+.drawer-title-line{display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0}
+.drawer-dev-none{font-weight:600; color:var(--muted-2)}
+.device-sub{font-size:11.5px; color:var(--muted-2); font-weight:600}
+.mc-actions{gap:6px; flex-wrap:wrap}
+.c-head .manage-badge{margin-top:1px}
+@media (max-width:520px){
+  .tv-name-line,.mc-name-line{flex-wrap:wrap}
+}

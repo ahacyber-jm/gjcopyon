@@ -355,6 +355,7 @@
       region: row.area || '',
       model: MODELS[row.model] ? row.model : 'c5560i',
       serial: row.serial_no || '',
+      manage_no: row.manage_no || '',
       rent: Number(row.base_fee) || 0,
       base_bw: Number(row.basic_bw) || 0,
       base_color: Number(row.basic_color) || 0,
@@ -388,6 +389,63 @@
     state.clients.forEach(function (c) { c.counterRows = state.counters[c.id] || {}; });
   }
   function clientById(id) { return state.clientsById[id] || null; }
+
+  /* ---------------- 관리번호 (스티커용 · 예: CO-015, CO-015-A) ---------------- */
+  function normalizeManageNo(v) {
+    return String(v === null || v === undefined ? '' : v).replace(/\s+/g, '').toUpperCase().slice(0, 24);
+  }
+  function manageBadgeHtml(no, cls) {
+    var s = String(no === null || no === undefined ? '' : no).trim();
+    if (!s) return '';
+    return '<span class="manage-badge' + (cls ? ' ' + cls : '') + '" title="관리번호 ' + esc(s) + '">' + esc(s) + '</span>';
+  }
+  function meterDevicesOfClient(clientId) {
+    return (state.meter.devices || []).filter(function (d) { return d.client_id === clientId; });
+  }
+  /* 기기 표시 관리번호: 기기 관리번호 → 거래처의 자동 수집 기기가 1대뿐이면 거래처 관리번호 */
+  function deviceManageLabel(d) {
+    var own = String((d && d.manage_no) || '').trim();
+    if (own) return own;
+    if (!d || !d.linked || !d.client_id) return '';
+    var linked = meterDevicesOfClient(d.client_id);
+    if (linked.length === 1) {
+      var c = clientById(d.client_id);
+      return String((d.client_manage_no || (c && c.manage_no) || '')).trim();
+    }
+    return '';
+  }
+  /* 거래처 표시 관리번호: 거래처 관리번호 → 기기가 1대뿐이고 기기에만 적혀 있으면 그 값 */
+  function clientManageLabel(c) {
+    var own = String((c && c.manage_no) || '').trim();
+    if (own) return own;
+    var linked = meterDevicesOfClient(c.id);
+    if (linked.length === 1) return String(linked[0].manage_no || '').trim();
+    return '';
+  }
+  function clientDeviceManageHay(clientId) {
+    return meterDevicesOfClient(clientId).map(function (d) { return d.manage_no || ''; }).filter(Boolean).join(' ');
+  }
+  function logManageLabel(l) {
+    var dev = null;
+    (state.meter.devices || []).forEach(function (d) { if (d.id === l.device_id) dev = d; });
+    if (dev) return deviceManageLabel(dev);
+    var own = String(l.dev_manage_no || '').trim();
+    if (own) return own;
+    if (l.device_id && l.device_id.indexOf('unauthorized|') === 0) return '';
+    return String(l.client_manage_no || '').trim();
+  }
+  function drawerDevicesHtml(clientId) {
+    var devs = meterDevicesOfClient(clientId);
+    if (!devs.length) return '';
+    return '<section class="drawer-sec"><h4>자동 수집 기기</h4>' +
+      devs.map(function (d) {
+        var no = deviceManageLabel(d);
+        return '<dl class="kv"><dt>기기 ' + esc(d.serial || d.model || '–') + (d.model ? ' · ' + esc(d.model) : '') + '</dt><dd>' +
+          (no ? manageBadgeHtml(no) : '<span class="drawer-dev-none">관리번호 미설정</span>') + '</dd></dl>';
+      }).join('') +
+      '<p class="calc-note">기기별 관리번호는 카운터 탭의 자동 수집 기기 카드에서 설정·수정합니다.</p>' +
+      '</section>';
+  }
   function archiveById(id) {
     for (var i = 0; i < state.archive.length; i++) if (state.archive[i].id === id) return state.archive[i];
     return null;
@@ -713,7 +771,8 @@
       if (state.status === 'expiring' && !r.expiring) return false;
       if (state.model !== 'all' && c.model !== state.model) return false;
       if (q) {
-        var hay = (c.name + ' ' + c.region + ' ' + MODELS[c.model].full + ' ' + c.contact).toLowerCase();
+        var hay = (c.name + ' ' + c.region + ' ' + MODELS[c.model].full + ' ' + c.contact + ' ' +
+          c.manage_no + ' ' + c.serial + ' ' + clientManageLabel(c) + ' ' + clientDeviceManageHay(c.id)).toLowerCase();
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -768,8 +827,11 @@
 
     return '<tr data-id="' + c.id + '"' + (!r.done && !closed ? ' class="is-missing"' : '') + '>' +
       '<td><div class="client-cell">' +
+      '<div class="client-line">' +
       '<button type="button" class="client-name" data-drawer="' + c.id + '">' + esc(c.name) +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>' +
+      manageBadgeHtml(clientManageLabel(c)) +
+      '</div>' +
       '<span class="client-meta">' + esc(c.region) + '</span>' +
       signalsHtml(r) +
       '</div></td>' +
@@ -867,6 +929,7 @@
       '<div class="c-head">' +
       '<button type="button" class="c-name" data-drawer="' + c.id + '">' + esc(c.name) +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>' +
+      manageBadgeHtml(clientManageLabel(c)) +
       stateChip(r, closed) +
       '</div>' +
       '<p class="c-meta"><span class="model-badge">' + MODELS[c.model].label + '</span>' +
@@ -1124,7 +1187,8 @@
     var warnLine = (d.warnings && d.warnings.length) ? '<p class="mc-warn">' + esc(d.warnings.join(' / ')) + '</p>' : '';
     return '<article class="meter-card is-' + st + '" data-meter-id="' + esc(d.id) + '">' +
       '<div class="mc-head">' +
-        '<div class="mc-title"><b>' + esc(title) + '</b>' +
+        '<div class="mc-title"><div class="mc-name-line"><b>' + esc(title) + '</b>' +
+          manageBadgeHtml(deviceManageLabel(d)) + '</div>' +
           '<span class="mc-model">' + esc(subBits.join(' · ')) + '</span></div>' +
         '<span class="meter-badge is-' + st + '">' + METER_STATE_LABEL[st] + '</span>' +
       '</div>' +
@@ -1139,7 +1203,9 @@
         '<small>A3=2매 환산 (102/109/106)</small>' +
       '</div>' +
       meterTonerHtml(d) + alertLine + warnLine +
-      '<div class="mc-actions">' + btn + '</div>' +
+      '<div class="mc-actions">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-meter-manage="' + esc(d.id) + '">' +
+          (d.manage_no ? '관리번호 수정' : '관리번호 설정') + '</button>' + btn + '</div>' +
     '</article>';
   }
 
@@ -1199,6 +1265,7 @@
         var ok = l.status === 'ok';
         return '<li><span class="ml-time">' + meterTimeText(l.at) + '</span>' +
           '<span class="ml-badge ' + (ok ? 'is-ok' : 'is-danger') + '">' + (ok ? '정상' : esc(l.status)) + '</span>' +
+          manageBadgeHtml(logManageLabel(l), 'manage-badge--sm') +
           '<span class="ml-body">총 ' + num(l.total) + ' · 흑 ' + num(l.mono) + ' · 컬러 ' + num(l.color) +
           (l.alert_summary ? ' · ' + esc(l.alert_summary) : '') + '</span></li>';
       }).join('');
@@ -1346,6 +1413,56 @@
           toast('수집 토큰을 폐기했습니다.');
         });
       }).catch(function (err) { toast('토큰 폐기 실패: ' + err.message); });
+    });
+  }
+
+
+  /* 기기별 관리번호 설정/수정 — 1거래처 다대수(CO-015-A, CO-015-B) 대응 */
+  function openDeviceManageModal(deviceId) {
+    var dev = null;
+    (state.meter.devices || []).forEach(function (d) { if (d.id === deviceId) dev = d; });
+    if (!dev) { toast('기기 정보를 찾지 못했습니다.'); return; }
+    var title = dev.linked ? (dev.client_name || dev.site || '거래처') : (dev.site || '연결 대기 기기');
+    var sub = [dev.model, dev.serial || dev.ip].filter(Boolean).join(' · ');
+    var client = dev.linked ? clientById(dev.client_id) : null;
+    var body =
+      '<p class="confirm-msg"><b>' + esc(title) + '</b> <span class="device-sub">' + esc(sub) + '</span></p>' +
+      '<p class="meter-cfg-note">이 기기에만 붙는 관리번호입니다. 한 거래처에 기기가 여러 대면 <b>CO-015-A</b>, <b>CO-015-B</b>처럼 뒤에 -A, -B를 붙여 주세요.' +
+        (client && client.manage_no ? ' 거래처 관리번호는 <b>' + esc(client.manage_no) + '</b>입니다.' : '') + '</p>' +
+      '<div class="mfield"><label for="dmManageNo">관리번호</label>' +
+      '<input id="dmManageNo" type="text" maxlength="24" autocomplete="off" spellcheck="false" value="' + esc(dev.manage_no || '') + '" placeholder="예: CO-015-A">' +
+      '<span class="hint">비워 두고 저장하면 이 기기의 관리번호 배지를 숨깁니다.</span></div>' +
+      '<p class="m-error" id="dmErr"></p>';
+    openModal({
+      title: '기기 관리번호 설정',
+      body: body,
+      foot: '<button type="button" class="btn btn-ghost" data-close>취소</button>' +
+        '<button type="button" class="btn btn-primary" id="dmSave">저장</button>',
+      onMount: function () {
+        var inp = $('#dmManageNo');
+        inp.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') { e.preventDefault(); $('#dmSave').click(); }
+        });
+        $('#dmSave').addEventListener('click', function () {
+          var btn = this;
+          var val = normalizeManageNo(inp.value);
+          btn.disabled = true;
+          api('PATCH', '/api/meter/devices/' + encodeURIComponent(dev.id), { json: { manage_no: val } }).then(function (res) {
+            var saved = (res && res.device && typeof res.device.manage_no === 'string') ? res.device.manage_no : val;
+            (state.meter.devices || []).forEach(function (d) {
+              if (d.id === dev.id) { d.manage_no = saved; d.client_manage_no = (client && client.manage_no) || d.client_manage_no || ''; }
+            });
+            closeModal();
+            renderAll();
+            if (state.drawerId) renderDrawer(state.drawerId);
+            toast('기기 관리번호를 ' + (saved ? saved + '로 ' : '') + '저장했습니다');
+          }).catch(function (err) {
+            btn.disabled = false;
+            var e2 = $('#dmErr');
+            if (e2) e2.textContent = (err && err.message) || '저장에 실패했습니다.';
+          });
+        });
+      }
     });
   }
 
@@ -2028,7 +2145,7 @@
     var cardCls = a.level === 'crit' ? ' is-urgent' : (a.level === 'soon' ? ' is-soon' : (a.level === 'ok' ? ' is-ok' : ''));
     return '<article class="tv-card' + cardCls + '" data-toner-device="' + esc(d.id) + '">' +
       '<div class="tv-card-head">' +
-        '<div class="tv-title"><b>' + esc(title) + '</b><span class="tv-model">' + esc(sub) + '</span></div>' +
+        '<div class="tv-title"><div class="tv-name-line"><b>' + esc(title) + '</b>' + manageBadgeHtml(deviceManageLabel(d)) + '</div><span class="tv-model">' + esc(sub) + '</span></div>' +
         '<span class="tv-badge ' + badgeCls + '">' + badgeText + '</span>' +
       '</div>' +
       '<p class="tv-meta">' + esc(metaBits.join(' · ')) + '</p>' +
@@ -2150,7 +2267,7 @@
     var lv = logView;
     var devMap = {};
     (state.meter.devices || []).forEach(function (d) {
-      devMap[d.id] = { name: d.client_name || d.site || '연결 대기 기기', sub: d.serial || d.model || '' };
+      devMap[d.id] = { name: d.client_name || d.site || '연결 대기 기기', sub: [deviceManageLabel(d), d.serial || d.model].filter(Boolean).join(' · ') };
     });
     (lv.logs || []).forEach(function (l) {
       if (!devMap[l.device_id]) {
@@ -2179,7 +2296,8 @@
   function logSearchHay(l) {
     var info = logStateInfo(l);
     return [l.client_name, l.dev_site, l.dev_name, l.dev_serial, l.dev_model, l.device_id, l.host,
-      l.agent_version, l.alert_summary, l.note, info.label, l.status].join(' ').toLowerCase();
+      l.agent_version, l.alert_summary, l.note, info.label, l.status,
+      l.dev_manage_no, l.client_manage_no, logManageLabel(l)].join(' ').toLowerCase();
   }
   function logScopeLogs() {
     var q = String(logView.q || '').trim().toLowerCase();
@@ -2218,7 +2336,7 @@
     var noteLine = (l.note && l.note !== l.alert_summary) ? '<span class="log-note">' + esc(l.note) + '</span>' : '';
     return '<tr>' +
       '<td><span class="log-main">' + meterTimeText(l.at) + '</span></td>' +
-      '<td><span class="log-main">' + esc(devTitle) + '</span><span class="log-sub">' + esc(devSub) + '</span></td>' +
+      '<td><span class="log-main">' + esc(devTitle) + manageBadgeHtml(logManageLabel(l), 'manage-badge--sm') + '</span><span class="log-sub">' + esc(devSub) + '</span></td>' +
       '<td>' + logBadgesHtml(l) + alertLine + noteLine + '</td>' +
       '<td class="num">' + num(l.mono) + '</td>' +
       '<td class="num">' + num(l.color) + '</td>' +
@@ -2235,7 +2353,7 @@
     var noteLine = (l.note && l.note !== l.alert_summary) ? '<p class="log-note" style="max-width:none">' + esc(l.note) + '</p>' : '';
     return '<article class="log-card">' +
       '<div class="log-card-top">' +
-        '<div class="log-card-title"><b>' + esc(devTitle) + '</b><span>' + esc(devSub) + '</span></div>' +
+        '<div class="log-card-title"><div class="log-card-name"><b>' + esc(devTitle) + '</b>' + manageBadgeHtml(logManageLabel(l), 'manage-badge--sm') + '</div><span>' + esc(devSub) + '</span></div>' +
         '<span class="log-card-time">' + meterTimeText(l.at) + '</span>' +
       '</div>' +
       '<div style="margin-top:5px">' + logBadgesHtml(l) + '</div>' +
@@ -2479,7 +2597,7 @@
 
     var html = '' +
       '<div class="drawer-head">' +
-      '<div><h3 id="drawerTitle">' + esc(c.name) + '</h3>' +
+      '<div><div class="drawer-title-line"><h3 id="drawerTitle">' + esc(c.name) + '</h3>' + manageBadgeHtml(clientManageLabel(c)) + '</div>' +
       '<div class="drawer-sub"><span class="model-badge">' + MODELS[c.model].label + '</span>' +
       '<span class="client-meta">' + esc(c.region) + '</span>' +
       (c.is_sample ? '<span class="sig sig-sample">예시</span>' : '') +
@@ -2508,12 +2626,14 @@
       '</div></section>' +
 
       '<section class="drawer-sec"><h4>계약 · 설치 정보</h4>' +
-      '<dl class="kv"><dt>관리번호</dt><dd>' + esc(c.serial || '–') + '</dd></dl>' +
+      '<dl class="kv"><dt>관리번호</dt><dd>' + (c.manage_no ? manageBadgeHtml(c.manage_no) : '–') + '</dd></dl>' +
+      '<dl class="kv"><dt>시리얼 번호</dt><dd>' + esc(c.serial || '–') + '</dd></dl>' +
       '<dl class="kv"><dt>설치일</dt><dd>' + esc(c.installed || '–') + '</dd></dl>' +
       '<dl class="kv"><dt>계약 만료</dt><dd class="' + daysCls + '">' + esc(c.expiry || '–') + ' <small>' + daysLabel(d) + '</small></dd></dl>' +
       '<dl class="kv"><dt>요금제</dt><dd>' + plan.name + ' · 기본 ' + num(plan.bw) + ' / ' + num(plan.color) + '</dd></dl>' +
       '<dl class="kv"><dt>월 기본료</dt><dd>' + won(c.rent) + '</dd></dl>' +
       '</section>' +
+      drawerDevicesHtml(c.id) +
 
       '<section class="drawer-sec"><h4>최근 3개월 사용매수 (흑+컬러)</h4>' + chart + '</section>' +
 
@@ -2681,7 +2801,10 @@
       '<div class="mfield"><label for="ncContact">담당자</label><input id="ncContact" type="text" value="' + esc(c.contact || '') + '" placeholder="예: 이정은 원장"></div>' +
       '<div class="mfield"><label for="ncPhone">연락처</label><input id="ncPhone" type="tel" value="' + esc(c.phone || '') + '" placeholder="062-000-0000"></div>' +
       '</div>' +
-      '<div class="mfield"><label for="ncSerial">관리번호</label><input id="ncSerial" type="text" value="' + esc(c.serial || '') + '" placeholder="예: CP-26-001"></div>' +
+      '<div class="mrow">' +
+      '<div class="mfield"><label for="ncManageNo">관리번호</label><input id="ncManageNo" type="text" maxlength="24" autocomplete="off" spellcheck="false" value="' + esc(c.manage_no || '') + '" placeholder="예: CO-015 또는 CO-015-A"><span class="hint">스티커용 번호 · 기기가 여러 대면 -A, -B</span></div>' +
+      '<div class="mfield"><label for="ncSerial">시리얼 번호</label><input id="ncSerial" type="text" value="' + esc(c.serial || '') + '" placeholder="예: 3AD00578"><span class="hint">기기 고유 번호 (기기에 인쇄된 값)</span></div>' +
+      '</div>' +
       (isEdit ? '' :
         '<div class="mrow">' +
         '<div class="mfield"><label for="ncPrevBw">전월 카운터 · 흑백 <em>*</em></label><input id="ncPrevBw" type="number" min="0" step="1" placeholder="예: 214500"><span class="hint">기기 패널의 누적 카운터</span></div>' +
@@ -2728,6 +2851,7 @@
             contact: $('#ncContact').value.trim(),
             phone: $('#ncPhone').value.trim(),
             serial_no: $('#ncSerial').value.trim(),
+            manage_no: normalizeManageNo($('#ncManageNo').value),
             memo: $('#ncMemo').value.trim()
           };
           if (!isEdit) {
@@ -3010,7 +3134,7 @@
   function exportCsv() {
     var rows = filteredRows();
     var head = ['거래처명', '기종', '지역', '요금제', '기본료', '기본매수흑', '기본매수컬러',
-      '전월카운터흑', '전월카운터컬러', '당월카운터흑', '당월카운터컬러', '사용흑', '사용컬러', '초과요금', '청구합계', '상태'];
+      '전월카운터흑', '전월카운터컬러', '당월카운터흑', '당월카운터컬러', '사용흑', '사용컬러', '초과요금', '청구합계', '상태', '관리번호'];
     var lines = [head.join(',')];
     rows.forEach(function (c) {
       var r = calcRow(c, state.month);
@@ -3019,7 +3143,8 @@
         c.rent, planOf(c).bw, planOf(c).color,
         r.prevCounter.bw, r.prevCounter.color,
         r.counter ? r.counter.bw : '', r.counter ? r.counter.color : '',
-        r.used.bw, r.used.color, r.overFee, r.total, r.done ? '완료' : '미입력'
+        r.used.bw, r.used.color, r.overFee, r.total, r.done ? '완료' : '미입력',
+        '"' + (clientManageLabel(c) || '').replace(/"/g, '""') + '"'
       ].join(','));
     });
     var blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
@@ -3263,6 +3388,8 @@
       }
       var meterApplyBtn = e.target.closest('[data-meter-apply]');
       if (meterApplyBtn) { applyMeterDevice(meterApplyBtn.getAttribute('data-meter-apply'), false); return; }
+      var meterManageBtn = e.target.closest('[data-meter-manage]');
+      if (meterManageBtn) { openDeviceManageModal(meterManageBtn.getAttribute('data-meter-manage')); return; }
       var meterRevokeBtn = e.target.closest('[data-meter-revoke]');
       if (meterRevokeBtn) { revokeMeterToken(meterRevokeBtn.getAttribute('data-meter-revoke'), meterRevokeBtn.getAttribute('data-client-name')); return; }
       if (e.target.closest('[data-meter-copy-token]')) {
