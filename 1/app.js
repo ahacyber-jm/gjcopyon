@@ -1877,7 +1877,7 @@
     closeModal(true);
   }
   function closeModal(force) {
-    /* 업로드 중에는 확인을 거친 경우에만 닫는다 (배경 클릭·ESC는 호출부에서 차단) */
+    /* 업로드 중에는 확인을 거친 경우에만 닫는다 (ESC는 호출부에서 차단, 배경 클릭은 받지 않음) */
     if (isUploadBusy() && !force) { requestCancelUpload(); return; }
     uploadBusy = false;
     uploadSeq++;
@@ -2614,11 +2614,8 @@
       if (isUploadBusy()) { requestCancelUpload(); return; }
       closeModal();
     });
-    $('#modalWrap').addEventListener('click', function (e) {
-      if (e.target !== this) return;
-      if (isUploadBusy()) { toast('업로드가 끝날 때까지 창을 닫을 수 없습니다'); return; }
-      closeModal();
-    });
+    /* 모달 바깥(백드롭) 클릭으로는 닫지 않는다 — 작성 중 실수로 누르면 입력 내용이 날아가므로
+       닫기는 ×(modalClose) · 취소/닫기 버튼 · ESC · 저장 완료 시에만 한다 */
     $('#drawerScrim').addEventListener('click', closeDrawer);
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {

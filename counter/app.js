@@ -1506,10 +1506,8 @@
 
     /* 모달 / 드로어 닫기 */
     $('#modalClose').addEventListener('click', closeModal);
-    $('#modalWrap').addEventListener('click', function (e) {
-      if (e.target !== this) return;
-      closeModal();
-    });
+    /* 모달 바깥(백드롭) 클릭으로는 닫지 않는다 — 실수로 누르면 보던·쓰던 내용이 사라지므로
+       닫기는 ×(modalClose) · 닫기/취소 버튼 · ESC · 저장 완료 시에만 한다 */
     $('#drawerScrim').addEventListener('click', closeDrawer);
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
