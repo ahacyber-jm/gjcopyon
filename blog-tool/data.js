@@ -164,7 +164,7 @@
     {
       id: 'P1', name: '설치 일지형', defaultTitle: 'T2',
       summary: '도착 → 자리 확인 → 설치 → 설정 → 시험 출력 순서를 사진과 함께 따라갑니다.',
-      length: '1,300~1,700자', photos: '5~8장', photoSlots: 5,
+      length: '900~1,200자', photos: '5~8장', photoSlots: 5,
       fit: '설치 당일 현장 사진이 골고루 있을 때',
       cautions: ['실제로 한 작업만 적으세요. 하지 않은 설치는 빼 주세요.', '거래처 상호·간판·연락처는 모자이크 후 올리세요.'],
       blocks: [
@@ -190,7 +190,7 @@
     {
       id: 'P2', name: '기종 선택 메모형', defaultTitle: 'T7',
       summary: '왜 이 기종({shortModel})을 골랐는지 출력량·용도와 연결해 설명합니다.',
-      length: '1,200~1,600자', photos: '4~7장', photoSlots: 5,
+      length: '900~1,200자', photos: '4~7장', photoSlots: 5,
       fit: '기종 선택 이유를 남기고 싶은 설치 현장',
       cautions: ['기종의 세부 사양(속도·용량)은 확인된 것만 적으세요.', '다른 기종과 비교할 때 타사·타 기종을 깎아내리지 않습니다.'],
       blocks: [
@@ -216,7 +216,7 @@
     {
       id: 'P3', name: '임대료 구조 정리형', defaultTitle: 'T3',
       summary: '월 임대료·기본매수·초과단가·포함 항목을 차례로 설명합니다. 금액 포함 모드와 잘 맞습니다.',
-      length: '1,400~1,900자', photos: '3~6장', photoSlots: 5,
+      length: '900~1,250자', photos: '3~6장', photoSlots: 5,
       fit: '임대료 가이드·요금 안내 글',
       cautions: ['금액은 실제로 안내하는 조건만 적으세요. 예시 금액이면 예시라고 밝힙니다.', '금액 제외 모드에서는 숫자를 쓰지 않고 "상담에서 안내"로 마무리합니다.'],
       blocks: [
@@ -243,7 +243,7 @@
     {
       id: 'P4', name: '업종 맞춤 사용법형', defaultTitle: 'T4',
       summary: '그 업종에서 자주 쓰는 기능과 설치 때 맞춰 드린 기본 설정을 소개합니다.',
-      length: '1,200~1,600자', photos: '4~7장', photoSlots: 5,
+      length: '900~1,200자', photos: '4~7장', photoSlots: 5,
       fit: '학원·제조·사무실 등 업종 특성이 뚜렷한 현장',
       cautions: ['업종에 하지 않은 세팅은 적지 마세요.', '스캔 저장 방식 등 실제로 세팅한 것만 쓰세요.'],
       blocks: [
@@ -269,7 +269,7 @@
     {
       id: 'P5', name: '설치 전 체크리스트형', defaultTitle: 'T6',
       summary: '설치 전에 확인할 다섯 가지(자리·전원·이동·출력량·사용 인원)를 정리합니다.',
-      length: '1,300~1,700자', photos: '3~6장', photoSlots: 5,
+      length: '900~1,200자', photos: '3~6장', photoSlots: 5,
       fit: '첫 상담 전 안내 글, 설치 예정 현장',
       cautions: ['장비 무게·크기처럼 확인되지 않은 수치는 쓰지 않습니다.', '체크리스트는 실제로 안내하는 항목만 남기세요.'],
       blocks: [
@@ -298,7 +298,7 @@
     {
       id: 'P6', name: '교체 사연형', defaultTitle: 'T8',
       summary: '기존 복합기의 불편과 교체 후 달라진 점을 차분히 비교합니다.',
-      length: '1,200~1,600자', photos: '4~7장', photoSlots: 5,
+      length: '950~1,250자', photos: '4~7장', photoSlots: 5,
       fit: '노후 기기에서 임대로 바꾼 현장',
       cautions: ['기존 기기·타 업체를 비방하는 표현은 쓰지 않습니다.', '실제로 교체한 현장일 때만 이 패턴을 쓰세요.'],
       blocks: [
@@ -324,7 +324,7 @@
     {
       id: 'P7', name: 'FAQ 3문 3답형', defaultTitle: 'T7',
       summary: '상담에서 자주 받는 질문 세 가지와 답을 정리하고 설치 현장을 덧붙입니다.',
-      length: '1,200~1,600자', photos: '3~6장', photoSlots: 5,
+      length: '950~1,250자', photos: '3~6장', photoSlots: 5,
       fit: '처음 문의하는 고객이 많은 주제',
       cautions: ['답은 실제 안내 기준과 같아야 합니다. 모르는 숫자는 쓰지 않습니다.', '질문은 실제로 받은 것으로 바꿔 주세요.'],
       blocks: [
@@ -350,7 +350,7 @@
     {
       id: 'P8', name: '출력량·기본매수 계산형', defaultTitle: 'T10',
       summary: '한 달 출력량을 기준으로 기본매수와 초과단가를 계산하는 방법을 안내합니다.',
-      length: '1,300~1,700자', photos: '3~6장', photoSlots: 5,
+      length: '900~1,200자', photos: '3~6장', photoSlots: 5,
       fit: '요금・출력량 고민이 있는 상담 전 고객',
       cautions: ['A3 1매 = A4 2매 기준을 지켜 주세요.', '거래처의 실제 출력량을 모르면 예시라고 밝힙니다.'],
       blocks: [
@@ -377,7 +377,7 @@
     {
       id: 'P9', name: '지역 현장 탐방형', defaultTitle: 'T5',
       summary: '동네·산단 맥락을 짚고 그 지역 현장 설치 소식을 전합니다.',
-      length: '1,100~1,500자', photos: '4~7장', photoSlots: 4,
+      length: '900~1,200자', photos: '4~7장', photoSlots: 4,
       fit: '하남산단·진곡산단·나주·고흥 등 지역명을 앞세우고 싶을 때',
       cautions: ['지역에 대한 추측성 설명은 줄이고, 실제로 본 현장 위주로 적으세요.', '지역 전체를 아우른다는 식의 과장 표현은 피하세요.'],
       blocks: [
@@ -400,7 +400,7 @@
     {
       id: 'P10', name: '토너·소모품 관리형', defaultTitle: 'T11',
       summary: '토너·소모품 지원 범위와 용지 별도 기준, 관리 방법을 설명합니다.',
-      length: '1,100~1,500자', photos: '3~6장', photoSlots: 4,
+      length: '900~1,250자', photos: '3~6장', photoSlots: 4,
       fit: '관리·유지비가 궁금한 고객, 설치 후 안내 글',
       cautions: ['토너·소모품은 "무상 지원(용지 제외)" 기준으로만 표기하세요.', '"정품"이라는 표현은 쓰지 않습니다.'],
       blocks: [
@@ -426,7 +426,7 @@
     {
       id: 'P11', name: '상담 흐름 안내형', defaultTitle: 'T14',
       summary: '문의부터 설치·사후 관리까지 다섯 단계로 상담 과정을 안내합니다.',
-      length: '1,200~1,600자', photos: '3~6장', photoSlots: 5,
+      length: '900~1,200자', photos: '3~6장', photoSlots: 5,
       fit: '첫 문의 고객 안내, 상담 전 읽을 글',
       cautions: ['상담·설치 일정에 대해 약속하지 않은 기간을 쓰지 않습니다.', '실제 진행 순서와 다르면 순서를 고쳐 주세요.'],
       blocks: [
@@ -455,7 +455,7 @@
     {
       id: 'P12', name: '사진 해설형', defaultTitle: 'T1',
       summary: '사진을 여러 장 올리고 사진마다 짧은 설명을 붙입니다. 사진이 많을 때 잘 맞습니다.',
-      length: '900~1,300자', photos: '7~12장', photoSlots: 6,
+      length: '500~800자 (사진 7~12장 기준)', photos: '7~12장', photoSlots: 6,
       fit: '현장 사진이 8장 이상일 때',
       cautions: ['사진 설명은 실제 사진 내용과 맞아야 합니다.', '사람 이름·거래처 상호가 찍힌 사진은 모자이크 후 올리세요.'],
       blocks: [
@@ -475,7 +475,7 @@
     {
       id: 'P13', name: '4기종 한눈에 정리형', defaultTitle: 'T9',
       summary: '캐논 4기종(C5550i·C5560i·DX C5750i·DX C5760i)을 짧게 정리하고 현장 기종을 소개합니다.',
-      length: '1,300~1,700자', photos: '3~6장', photoSlots: 5,
+      length: '900~1,250자', photos: '3~6장', photoSlots: 5,
       fit: '기종 안내·상담 전 비교 글',
       cautions: ['속도·용량 등 세부 사양은 확인된 것만 쓰세요. 모르면 "상담에서 안내"로 씁니다.', '기종별 차이를 과장하지 않습니다.'],
       blocks: [
@@ -504,7 +504,7 @@
     {
       id: 'P14', name: '계약·반납 정리형', defaultTitle: 'T15',
       summary: '약정 기간·포함 항목·기기 변경·반납까지 계약 전에 볼 것을 정리합니다.',
-      length: '1,200~1,600자', photos: '3~6장', photoSlots: 4,
+      length: '900~1,200자', photos: '3~6장', photoSlots: 4,
       fit: '계약을 앞둔 고객 안내 글',
       cautions: ['약정 기간·위약 조건은 실제 계약 기준과 같아야 합니다.', '확인되지 않은 위약금 숫자는 쓰지 않습니다.'],
       blocks: [
@@ -530,7 +530,7 @@
     {
       id: 'P15', name: '에러·용지 걸림 대응형', defaultTitle: 'T12',
       summary: '용지 걸림·토너 알림·에러 코드가 떴을 때의 대응 순서를 정리합니다.',
-      length: '1,200~1,600자', photos: '3~6장', photoSlots: 5,
+      length: '900~1,200자', photos: '3~6장', photoSlots: 5,
       fit: '에러코드 사전·현장 대응 글',
       cautions: ['실제로 처리한 증상만 적으세요.', '기기 안쪽을 열 때는 전원·안전 안내를 먼저 적습니다.'],
       blocks: [
@@ -556,7 +556,7 @@
     {
       id: 'P16', name: '설치 후 지원·원격지원형', defaultTitle: 'T16',
       summary: '설치 뒤 원격지원·방문 점검·토너 보급까지 카피온이 관리하는 과정을 소개합니다.',
-      length: '1,200~1,600자', photos: '3~6장', photoSlots: 5,
+      length: '900~1,200자', photos: '3~6장', photoSlots: 5,
       fit: '설치 후 관리가 궁금한 고객, 재방문 현장',
       cautions: ['원격지원은 고객이 직접 실행하고 코드를 알려 준 경우에만 연결한다고 적어 주세요.', '하지 않은 점검은 빼 주세요.'],
       blocks: [

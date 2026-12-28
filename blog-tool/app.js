@@ -950,7 +950,7 @@
     var p = getPattern();
     $('#patternDesc').innerHTML =
       '<b>' + esc(p.id + ' · ' + p.name) + '</b> — ' + esc(p.summary) +
-      '<div class="desc-meta"><span>분량 ' + esc(p.length) + '</span><span>사진 ' + esc(p.photos) + '장</span><span>잘 맞는 곳: ' + esc(p.fit) + '</span></div>' +
+      '<div class="desc-meta"><span>분량 ' + esc(p.length) + '</span><span>사진 ' + esc(p.photos) + '</span><span>잘 맞는 곳: ' + esc(p.fit) + '</span></div>' +
       '<div class="desc-caution">조심: ' + esc(p.cautions[0]) + '</div>';
     $('#patternCautions').innerHTML = p.cautions.map(function (c) { return '<li>' + esc(c) + '</li>'; }).join('');
   }
