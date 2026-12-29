@@ -304,7 +304,7 @@
           var photo = {
             id: 'p' + (++uid),
             name: file.name || ('사진' + uid),
-            origW: iw, origH: ih, width: w, height: h,
+            origW: iw, origH: ih, origImg: img, width: w, height: h,
             baseCanvas: baseCanvas,
             baseData: bctx.getImageData(0, 0, w, h).data,
             ops: [],
@@ -321,6 +321,7 @@
       renderVisible();
       updatePhotoBadges();
       updateEditorMeta();
+      syncSizeInputs(true);
       runCheck();
       if (added) toast(added + '장을 정리했습니다 (긴 변 1200px 기준)' + (skipped ? ' · ' + skipped + '장 실패' : ''));
       else if (skipped) toast('사진을 읽지 못했습니다.');
@@ -335,7 +336,7 @@
         '<span class="ph-num">[사진 ' + (i + 1) + ']</span>' +
         (p.thumbUrl ? '<img class="ph-thumb" src="' + p.thumbUrl + '" alt="" draggable="false">' : '') +
         '<span class="ph-meta"><span class="ph-name">' + esc(p.name) + '</span>' +
-        '<span class="ph-dims">' + p.width + '×' + p.height + (p.ops.length ? ' · <b class="ph-mos">모자이크 ' + p.ops.length + '곳</b>' : '') + '</span></span>' +
+        '<span class="ph-dims">' + p.width + ' × ' + p.height + ' px' + (p.ops.length ? ' · <b class="ph-mos">모자이크 ' + p.ops.length + '곳</b>' : '') + '</span></span>' +
         '<span class="ph-actions">' +
         '<button type="button" class="ph-btn" data-act="up" title="위로" aria-label="위로"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
         '<button type="button" class="ph-btn" data-act="down" title="아래로" aria-label="아래로"' + (i === photoState.photos.length - 1 ? ' disabled' : '') + '>↓</button>' +
@@ -360,7 +361,8 @@
     var info = $('#editorInfo');
     var mos = $('#mosaicCount');
     if (p) {
-      info.textContent = '[사진 ' + idx + '] ' + p.name + ' · ' + p.width + '×' + p.height + (photoState.showOriginal ? ' · 원본 보기 중' : '');
+      var origNote = (p.width !== p.origW || p.height !== p.origH) ? ' (원본 ' + p.origW + ' × ' + p.origH + ' px)' : '';
+      info.textContent = '[사진 ' + idx + '] ' + p.name + ' · ' + p.width + ' × ' + p.height + ' px' + origNote + (photoState.showOriginal ? ' · 원본 보기 중' : '');
       mos.textContent = '모자이크 ' + p.ops.length + '곳';
     } else {
       info.textContent = '사진을 선택하세요';
@@ -369,12 +371,202 @@
     $('#undoBtn').disabled = !p || p.ops.length === 0;
     $('#resetBtn').disabled = !p || p.ops.length === 0;
     $('#savePhotoBtn').disabled = !p;
+    updateSizeBarState(p);
+    if (document.activeElement !== $('#sizeW') && document.activeElement !== $('#sizeH')) syncSizeInputs(false);
+  }
+
+  /* ---------- 사진 가로·세로 크기 조절 ---------- */
+  function getPhotoLimit(p) {
+    if (!p) return 4000;
+    return Math.min(4000, Math.max(p.origW || 1, p.origH || 1));
+  }
+  function currentRatio(p) {
+    if (!p || !p.origW || !p.origH) return 1;
+    return p.origW / p.origH;
+  }
+
+  function updateSizeBarState(p) {
+    var now = $('#sizeNow');
+    if (now) now.textContent = p ? (p.width + ' × ' + p.height + ' px') : '사진을 선택하세요';
+    var dis = !p;
+    ['#sizeW', '#sizeH', '#sizeLock', '#sizeApplyBtn', '#sizeApplyAllBtn'].forEach(function (sel) {
+      var el = $(sel);
+      if (el) el.disabled = dis;
+    });
+    $$('.size-chip').forEach(function (b) { b.disabled = dis; });
+    if (p) {
+      var lim = getPhotoLimit(p);
+      var lo = Math.min(100, lim);
+      ['#sizeW', '#sizeH'].forEach(function (sel) {
+        var el = $(sel);
+        if (!el) return;
+        el.min = lo; el.max = lim;
+      });
+    }
+  }
+
+  function syncSizeInputs(force) {
+    var p = getSelected();
+    var wEl = $('#sizeW'), hEl = $('#sizeH');
+    if (!wEl || !hEl) return;
+    var active = document.activeElement;
+    if (!p) {
+      wEl.value = ''; hEl.value = '';
+      return;
+    }
+    if (force || active !== wEl) wEl.value = p.width;
+    if (force || active !== hEl) hEl.value = p.height;
+  }
+
+  /* 원본 이미지에서 새 크기로 다시 그린다(화질 유지). 모자이크 좌표도 같은 비율로 보정 */
+  function resizePhotoTo(p, nw, nh) {
+    nw = Math.round(nw); nh = Math.round(nh);
+    if (!p || nw < 1 || nh < 1) return false;
+    if (nw === p.width && nh === p.height) return false;
+    var sx = nw / p.width, sy = nh / p.height, sb = (sx + sy) / 2;
+    var c = document.createElement('canvas');
+    c.width = nw; c.height = nh;
+    var ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true;
+    try { ctx.imageSmoothingQuality = 'high'; } catch (e) { /* ignore */ }
+    ctx.drawImage(p.origImg, 0, 0, nw, nh);
+    p.baseCanvas = c;
+    p.baseData = ctx.getImageData(0, 0, nw, nh).data;
+    p.ops.forEach(function (op) {
+      if (op.type === 'rect') {
+        op.x *= sx; op.y *= sy; op.w *= sx; op.h *= sy;
+      } else if (op.type === 'brush' && op.points) {
+        op.points = op.points.map(function (pt) { return [pt[0] * sx, pt[1] * sy]; });
+        op.radius = Math.max(2, op.radius * sb);
+      }
+      if (op.block) op.block = Math.max(2, Math.round(op.block * sb));
+    });
+    p.width = nw; p.height = nh;
+    p.thumbUrl = makeThumb(c);
+    return true;
+  }
+
+  function refreshAfterResize(changed) {
+    if (photoState.showOriginal) { photoState.showOriginal = false; updateOrigBtn(); }
+    syncSizeInputs(true);
+    renderPhotoList();
+    renderVisible();
+    updateEditorMeta();
+    updatePhotoBadges();
+    runCheck();
+    return changed;
+  }
+
+  function applySizeCurrent() {
+    var p = getSelected();
+    if (!p) { toast('먼저 사진을 선택해 주세요.'); return; }
+    var wEl = $('#sizeW'), hEl = $('#sizeH');
+    var wv = Number(wEl.value), hv = Number(hEl.value);
+    if (!isFinite(wv) || wv <= 0) { toast('가로 크기를 숫자로 입력해 주세요.'); wEl.focus(); return; }
+    var lim = getPhotoLimit(p), lo = Math.min(100, lim);
+    var ratio = currentRatio(p);
+    var w, h, cw, ch;
+    if ($('#sizeLock').checked) {
+      cw = Math.max(lo, Math.min(lim, Math.round(wv)));
+      ch = Math.max(lo, Math.min(lim, Math.round(cw / ratio)));
+      if (ch === lim || ch === lo) cw = Math.max(lo, Math.min(lim, Math.round(ch * ratio)));
+      w = cw; h = ch;
+    } else {
+      if (!isFinite(hv) || hv <= 0) { toast('세로 크기를 숫자로 입력해 주세요.'); hEl.focus(); return; }
+      w = Math.round(wv); h = Math.round(hv);
+      cw = Math.max(lo, Math.min(lim, w)); ch = Math.max(lo, Math.min(lim, h));
+    }
+    var clamped = (cw !== w || ch !== h);
+    var changed = resizePhotoTo(p, cw, ch);
+    refreshAfterResize(changed);
+    if (clamped) toast('크기는 ' + lo + '~' + lim + ' px 안에서 맞췄습니다.');
+    else if (changed) toast('[사진 ' + (photoIndex(p.id) + 1) + '] ' + cw + ' × ' + ch + ' px로 변경했습니다.');
+    else toast('이미 ' + cw + ' × ' + ch + ' px입니다.');
+  }
+
+  function applySizeAll() {
+    if (!photoState.photos.length) { toast('먼저 사진을 올려 주세요.'); return; }
+    var wv = Number($('#sizeW').value);
+    if (!isFinite(wv) || wv <= 0) { toast('가로 크기를 숫자로 입력해 주세요.'); $('#sizeW').focus(); return; }
+    wv = Math.round(wv);
+    var changed = 0, limited = 0;
+    photoState.photos.forEach(function (ph) {
+      var lim = getPhotoLimit(ph), lo = Math.min(100, lim);
+      var w = Math.max(lo, Math.min(lim, wv));
+      var h = Math.round(w * ph.origH / ph.origW);
+      if (h > lim) {
+        var s = lim / h;
+        w = Math.round(w * s); h = lim;
+      }
+      if (h < lo) h = lo;
+      if (w !== wv) limited++;
+      if (resizePhotoTo(ph, w, h)) changed++;
+    });
+    refreshAfterResize(changed);
+    toast(photoState.photos.length + '장을 가로 ' + wv + ' px 기준으로 맞췄습니다' + (changed ? ' (' + changed + '장 변경)' : '') + (limited ? ' · 일부는 최대 크기로 제한' : ''));
+  }
+
+  function quickSize(target) {
+    var p = getSelected();
+    if (!p) { toast('먼저 사진을 선택해 주세요.'); return; }
+    var ow = p.origW, oh = p.origH, lim = getPhotoLimit(p), lo = Math.min(100, lim);
+    var w, h;
+    if (target === 'w800') { w = 800; h = Math.round(w * oh / ow); }
+    else if (target === 'w1000') { w = 1000; h = Math.round(w * oh / ow); }
+    else if (target === 'long1200') { var s = 1200 / Math.max(ow, oh); w = Math.round(ow * s); h = Math.round(oh * s); }
+    else { var s2 = Math.min(1, lim / Math.max(ow, oh)); w = Math.round(ow * s2); h = Math.round(oh * s2); }
+    if (Math.max(w, h) > lim) { var s3 = lim / Math.max(w, h); w = Math.round(w * s3); h = Math.round(h * s3); }
+    w = Math.max(lo, Math.min(lim, w)); h = Math.max(lo, Math.min(lim, h));
+    $('#sizeW').value = w; $('#sizeH').value = h;
+    var changed = resizePhotoTo(p, w, h);
+    refreshAfterResize(changed);
+    toast(changed ? ('[사진 ' + (photoIndex(p.id) + 1) + '] ' + w + ' × ' + h + ' px로 변경했습니다.') : ('이미 ' + w + ' × ' + h + ' px입니다.'));
+  }
+
+  function initSize() {
+    var wEl = $('#sizeW'), hEl = $('#sizeH'), lock = $('#sizeLock');
+    if (!wEl || !hEl) return;
+    wEl.addEventListener('input', function () {
+      var p = getSelected();
+      if (!p || !lock.checked) return;
+      var v = Number(wEl.value);
+      if (!isFinite(v) || v <= 0) return;
+      var lim = getPhotoLimit(p), lo = Math.min(100, lim);
+      var h = Math.round(v / currentRatio(p));
+      hEl.value = Math.max(lo, Math.min(lim, h));
+    });
+    hEl.addEventListener('input', function () {
+      var p = getSelected();
+      if (!p || !lock.checked) return;
+      var v = Number(hEl.value);
+      if (!isFinite(v) || v <= 0) return;
+      var lim = getPhotoLimit(p), lo = Math.min(100, lim);
+      var w = Math.round(v * currentRatio(p));
+      wEl.value = Math.max(lo, Math.min(lim, w));
+    });
+    lock.addEventListener('change', function () {
+      var p = getSelected();
+      if (!p) return;
+      if (lock.checked) {
+        var v = Number(wEl.value);
+        if (isFinite(v) && v > 0) {
+          var lim = getPhotoLimit(p), lo = Math.min(100, lim);
+          hEl.value = Math.max(lo, Math.min(lim, Math.round(v / currentRatio(p))));
+        }
+      }
+    });
+    $('#sizeApplyBtn').addEventListener('click', applySizeCurrent);
+    $('#sizeApplyAllBtn').addEventListener('click', applySizeAll);
+    $$('.size-chip').forEach(function (btn) {
+      btn.addEventListener('click', function () { quickSize(btn.getAttribute('data-size')); });
+    });
   }
 
   function selectPhoto(id) {
     photoState.selectedId = id;
     photoState.showOriginal = false;
     updateOrigBtn();
+    syncSizeInputs(true);
     renderPhotoList();
     renderVisible();
     updateEditorMeta();
@@ -415,6 +607,7 @@
       photoState.showOriginal = false;
       updateOrigBtn();
     }
+    syncSizeInputs(true);
     renderPhotoList();
     renderVisible();
     updatePhotoBadges();
@@ -771,6 +964,7 @@
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
 
+    initSize();
     updateEditorMeta();
   }
 
@@ -1440,7 +1634,7 @@
       list.innerHTML = photoState.photos.map(function (ph, i) {
         return '<li class="exp-item" data-exp-idx="' + i + '">' +
           (ph.thumbUrl ? '<img class="exp-thumb" src="' + ph.thumbUrl + '" alt="">' : '') +
-          '<span class="exp-meta"><b>[사진 ' + (i + 1) + '] ' + pad(i + 1) + '.jpg</b><span>' + ph.width + '×' + ph.height + ' · 모자이크 ' + ph.ops.length + '곳</span></span>' +
+          '<span class="exp-meta"><b>[사진 ' + (i + 1) + '] ' + pad(i + 1) + '.jpg</b><span>' + ph.width + ' × ' + ph.height + ' px · 모자이크 ' + ph.ops.length + ' 곳</span></span>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-exp-save="' + i + '">⬇ 저장</button></li>';
       }).join('');
     }
