@@ -1386,7 +1386,7 @@
 
   /* ---------------- 보기 탭 전환 ---------------- */
   function setCounterView(name) {
-    if (['sheet', 'toner', 'logs', 'monthly'].indexOf(name) < 0) name = 'sheet';
+    if (['sheet', 'toner', 'logs', 'monthly', 'close'].indexOf(name) < 0) name = 'sheet';
     counterView = name;
     $$('.cview').forEach(function (btn) {
       var on = btn.getAttribute('data-cview') === name;
@@ -1423,6 +1423,10 @@
     if (counterView === 'toner') renderTonerView();
     else if (counterView === 'logs') renderLogsView();
     else if (counterView === 'monthly') renderMonthlyView();
+    else if (counterView === 'close') {
+      if (!closeView.loading && (!closeView.loaded || closeView.month !== closeMonth())) loadSnapshots(false);
+      else renderCloseView();
+    }
   }
 
   /* ---------------- 토너 보급 · 예상 소진 D-n ---------------- */
@@ -1815,6 +1819,7 @@
       '<td>' + logTonerPills(l) + '</td>' +
       '<td><span class="log-agent">' + (l.agent_version ? 'v' + esc(l.agent_version) : '–') +
         (l.host ? '<span class="log-sub">' + esc(l.host) + '</span>' : '') + '</span></td>' +
+      '<td><button type="button" class="btn btn-danger-ghost btn-sm log-del-btn" data-log-del="' + esc(String(l.id)) + '" aria-label="이 수집 로그 삭제">삭제</button></td>' +
     '</tr>';
   }
   function logCardHtml(l) {
@@ -1831,7 +1836,8 @@
       alertLine + noteLine +
       '<div class="log-card-counters"><span>흑백 <b>' + num(l.mono) + '</b></span><span>컬러 <b>' + num(l.color) + '</b></span><span>합계 <b>' + num(l.total) + '</b></span>' +
         '<span>에이전트 <b>' + (l.agent_version ? 'v' + esc(l.agent_version) : '–') + '</b></span></div>' +
-      '<div class="log-card-foot">' + logTonerPills(l) + '</div>' +
+      '<div class="log-card-foot">' + logTonerPills(l) +
+        '<button type="button" class="btn btn-danger-ghost btn-sm log-del-btn" data-log-del="' + esc(String(l.id)) + '" aria-label="이 수집 로그 삭제">삭제</button></div>' +
     '</article>';
   }
   function renderLogsPager(pages) {
@@ -1924,7 +1930,7 @@
           var d2 = new Date(x.at);
           return !isNaN(d2.getTime()) && (d2.getFullYear() + '-' + pad(d2.getMonth() + 1) + '-' + pad(d2.getDate())) === key;
         }).length;
-        html += '<tr class="log-date-row"><td colspan="8">' + logDateLabel(l.at) + ' · ' + dayCount + '건</td></tr>';
+        html += '<tr class="log-date-row"><td colspan="9">' + logDateLabel(l.at) + ' · ' + dayCount + '건</td></tr>';
       }
       html += logRowHtml(l);
       cardsHtml += logCardHtml(l);
@@ -2032,6 +2038,759 @@
     $('#monthlyCards').innerHTML = cardsHtml;
     $('#monthlyNote').innerHTML = '사용매수는 검침을 마친 거래처의 합계이고 미입력 거래처는 사용매수에서 제외했습니다. ' +
       '청구합계는 검침 완료 거래처는 계산값, 미입력 거래처는 기본료로 잡은 예상 금액입니다(VAT 별도).';
+  }
+
+  /* =========================================================
+     월 마감 스냅샷 · 시트 연동 · 수집 로그 정리 (D1 마이그레이션 004)
+     - 거래처명·시트 ID·탭 이름·열 문자·정산일·단가·웹훅 URL·비밀값은 코드에 없다.
+       모두 서버(D1 설정·매핑)와 사용자가 입력한 값만 사용한다.
+     ========================================================= */
+  var CLOSE_STATUS_LABEL = { draft: '초안', closed: '마감', billed: '청구', paid: '입금완료' };
+  var PUSH_STATUS_LABEL = { not_pushed: '미전송', pending_config: '설정 필요', pushed: '전송 완료', failed: '전송 실패' };
+  var closeView = { month: '', loaded: false, loading: false, error: '', snapshots: [], stats: null };
+  var closeDraft = { preview: null, selectedLogId: null, forceOverwrite: false, key: '' };
+  var purgeState = { days: 180, preview: null };
+  var sheetModalState = { settings: null, mappings: [], mode: 'main', editing: null };
+
+  function closeMonth() { return state.month || kstMonth(); }
+  function findSnapshot(id) {
+    var hit = null;
+    (closeView.snapshots || []).forEach(function (s) { if (s.id === id) hit = s; });
+    return hit;
+  }
+  function pushStatusBadge(st) {
+    var cls = st === 'pushed' ? 'is-ok' : st === 'failed' ? 'is-danger' : st === 'pending_config' ? 'is-warn' : 'is-delay';
+    return '<span class="log-badge ' + cls + '">' + esc(PUSH_STATUS_LABEL[st] || st || '미전송') + '</span>';
+  }
+  function closeStatusOptions(cur) {
+    return ['draft', 'closed', 'billed', 'paid'].map(function (k) {
+      return '<option value="' + k + '"' + (cur === k ? ' selected' : '') + '>' + CLOSE_STATUS_LABEL[k] + '</option>';
+    }).join('');
+  }
+  function loadSnapshots(force) {
+    var m = closeMonth();
+    if (!force && closeView.loaded && closeView.month === m) { renderCloseView(); return Promise.resolve(closeView); }
+    if (closeView.loading && closeView.month === m) { renderCloseView(); return Promise.resolve(closeView); }
+    closeView.month = m; closeView.loading = true; closeView.loaded = false; closeView.error = '';
+    renderCloseView();
+    return api('GET', '/api/meter/snapshots?month=' + encodeURIComponent(m)).then(function (res) {
+      closeView.snapshots = res.snapshots || [];
+      closeView.stats = res.stats || null;
+      closeView.loading = false; closeView.loaded = true; closeView.error = '';
+      if (closeMonth() === m) renderCloseView();
+      return closeView;
+    }).catch(function (err) {
+      closeView.loading = false; closeView.loaded = true; closeView.snapshots = []; closeView.stats = null;
+      closeView.error = (err && err.message) || '월 마감 자료를 불러오지 못했습니다.';
+      if (closeMonth() === m) renderCloseView();
+      return closeView;
+    });
+  }
+  function closeRowHtml(s) {
+    var nameHtml = '<div class="client-line"><b class="client-name">' + esc(s.client_name || '거래처') + '</b>' +
+      manageBadgeHtml(s.dev_manage_no || s.manage_no || s.client_manage_no, 'manage-badge--sm') + '</div>' +
+      '<span class="log-sub">' + esc([s.dev_model, s.dev_serial].filter(Boolean).join(' · ') || '수동 마감') + '</span>';
+    var pushHtml = pushStatusBadge(s.sheet_push_status) +
+      (s.sheet_target_ref && s.sheet_push_status === 'pushed' ? '<span class="log-sub">' + esc(s.sheet_target_ref) + '</span>' : '') +
+      (s.sheet_last_error && s.sheet_push_status !== 'pushed' ? '<span class="log-note">' + esc(s.sheet_last_error) + '</span>' : '');
+    return '<tr data-snap="' + esc(s.id) + '">' +
+      '<td>' + nameHtml + '</td>' +
+      '<td><span class="log-main">' + esc(s.basis_date || '–') + '</span>' + (s.source_log_at ? '<span class="log-sub">로그 ' + esc(meterTimeText(s.source_log_at)) + '</span>' : '<span class="log-sub">직접 입력</span>') + '</td>' +
+      '<td class="num"><span class="mc-flow">' + num(s.prev_bw) + ' → ' + num(s.curr_bw) + '</span><span class="log-sub">사용 ' + num(s.used_bw) + '</span></td>' +
+      '<td class="num"><span class="mc-flow">' + num(s.prev_color) + ' → ' + num(s.curr_color) + '</span><span class="log-sub">사용 ' + num(s.used_color) + '</span></td>' +
+      '<td class="num">' + (s.extra_fee ? num(s.extra_fee) + '원' : '–') + '</td>' +
+      '<td class="num"><b class="total-amt">' + num(s.total_fee) + '원</b>' + (s.vat_included ? '<span class="log-sub">VAT 포함</span>' : '<span class="log-sub">VAT 별도</span>') + '</td>' +
+      '<td><select class="mc-status-sel" data-close-status="' + esc(s.id) + '" aria-label="청구 상태">' + closeStatusOptions(s.billed_status) + '</select>' +
+        (s.paid_at ? '<span class="log-sub">입금 ' + esc(String(s.paid_at).slice(0, 10)) + '</span>' : '') + '</td>' +
+      '<td>' + pushHtml + '</td>' +
+      '<td><div class="mc-actions"><button type="button" class="btn btn-ghost btn-sm" data-close-push="' + esc(s.id) + '">시트로 보내기</button>' +
+        '<button type="button" class="btn btn-danger-ghost btn-sm" data-close-del="' + esc(s.id) + '">삭제</button></div></td>' +
+    '</tr>';
+  }
+  function closeCardHtml(s) {
+    var pushHtml = pushStatusBadge(s.sheet_push_status) +
+      (s.sheet_target_ref && s.sheet_push_status === 'pushed' ? ' <span class="log-sub">' + esc(s.sheet_target_ref) + '</span>' : '') +
+      (s.sheet_last_error && s.sheet_push_status !== 'pushed' ? '<p class="log-note" style="max-width:none">' + esc(s.sheet_last_error) + '</p>' : '');
+    return '<article class="mc-card" data-snap="' + esc(s.id) + '">' +
+      '<div class="mc-card-top"><div class="mc-card-title"><b>' + esc(s.client_name || '거래처') + '</b>' + manageBadgeHtml(s.dev_manage_no || s.manage_no || s.client_manage_no, 'manage-badge--sm') +
+        '<span>' + esc([s.dev_model, s.dev_serial].filter(Boolean).join(' · ') || '수동 마감') + '</span></div><span class="log-card-time">기준 ' + esc(s.basis_date || '–') + '</span></div>' +
+      '<div class="mc-card-grid">' +
+        '<span>흑백 <b>' + num(s.prev_bw) + ' → ' + num(s.curr_bw) + '</b> (사용 ' + num(s.used_bw) + ')</span>' +
+        '<span>컬러 <b>' + num(s.prev_color) + ' → ' + num(s.curr_color) + '</b> (사용 ' + num(s.used_color) + ')</span>' +
+        '<span>초과요금 <b>' + (s.extra_fee ? num(s.extra_fee) + '원' : '–') + '</b></span>' +
+        '<span>청구합계 <b>' + num(s.total_fee) + '원</b> ' + (s.vat_included ? 'VAT 포함' : 'VAT 별도') + '</span>' +
+      '</div>' +
+      '<div class="mc-card-row"><label class="sr-only" for="mcSt_' + esc(s.id) + '">청구 상태</label>' +
+        '<select id="mcSt_' + esc(s.id) + '" class="mc-status-sel" data-close-status="' + esc(s.id) + '" aria-label="청구 상태">' + closeStatusOptions(s.billed_status) + '</select>' +
+        '<div class="mc-actions"><button type="button" class="btn btn-ghost btn-sm" data-close-push="' + esc(s.id) + '">시트로 보내기</button>' +
+        '<button type="button" class="btn btn-danger-ghost btn-sm" data-close-del="' + esc(s.id) + '">삭제</button></div></div>' +
+      '<div class="mc-card-push">' + pushHtml + '</div>' +
+    '</article>';
+  }
+  function renderCloseView() {
+    var kp = $('#closeStats');
+    if (!kp) return;
+    var m = closeMonth();
+    var labelEl = $('#closeMonthLabel');
+    if (labelEl) labelEl.textContent = monthLabel(m) + ' 마감 현황';
+    var hintEl = $('#closeMonthHint');
+    if (hintEl) hintEl.textContent = '위의 [검침 월]을 바꾸면 그 달의 마감 현황을 봅니다. · 기록을 만들 때 기준 날짜는 직접 지정합니다.';
+    var body = $('#closeBody'), cards = $('#closeCards'), empty = $('#closeEmpty'), note = $('#closeNote');
+    if (!body) return;
+    if (closeView.loading) {
+      kp.innerHTML = '';
+      body.innerHTML = ''; cards.innerHTML = '';
+      empty.hidden = false; empty.textContent = '월 마감 자료를 불러오는 중…';
+      if (note) note.textContent = '';
+      return;
+    }
+    if (closeView.error) {
+      kp.innerHTML = '';
+      body.innerHTML = ''; cards.innerHTML = '';
+      empty.hidden = false; empty.textContent = closeView.error;
+      if (note) note.textContent = '';
+      return;
+    }
+    var st = closeView.stats || { count: 0, total_fee: 0, extra_fee: 0, used_bw: 0, used_color: 0, used_total: 0, bw_ratio: null, color_ratio: null, paid_count: 0, unpaid_count: 0, amount_unpaid: 0, status_counts: {}, push_counts: {} };
+    var pc = st.push_counts || {};
+    var sc = st.status_counts || {};
+    var ratioHtml = st.used_total > 0
+      ? '<div class="mc-ratio" aria-hidden="true"><span class="mc-ratio-bw" style="width:' + (st.bw_ratio || 0) + '%"></span><span class="mc-ratio-color" style="width:' + (st.color_ratio || 0) + '%"></span></div>'
+      : '';
+    kp.innerHTML =
+      '<div class="ms-kpi is-accent"><span>총 청구액 · ' + monthLabel(m) + '</span><b>' + num(st.total_fee) + '<small>원</small></b>' +
+        '<small>입금 완료 ' + num(st.paid_count) + '건 · 미수 ' + num(st.unpaid_count) + '건 (미수 ' + num(st.amount_unpaid || 0) + '원)</small></div>' +
+      '<div class="ms-kpi"><span>흑백 사용</span><b>' + num(st.used_bw) + '<small>매</small></b>' +
+        '<small>비중 ' + (st.bw_ratio === null ? '–' : st.bw_ratio.toFixed(1) + '%') + '</small></div>' +
+      '<div class="ms-kpi"><span>컬러 사용</span><b>' + num(st.used_color) + '<small>매</small></b>' +
+        '<small>비중 ' + (st.color_ratio === null ? '–' : st.color_ratio.toFixed(1) + '%') + '</small>' + ratioHtml + '</div>' +
+      '<div class="ms-kpi"><span>초과요금 합계</span><b>' + num(st.extra_fee) + '<small>원</small></b>' +
+        '<small>스냅샷 ' + num(st.count) + '건 · 마감 ' + num(sc.closed || 0) + ' · 청구 ' + num(sc.billed || 0) + '</small></div>' +
+      '<div class="ms-kpi"><span>시트 전송</span><b>' + num(pc.pushed || 0) + '<small> / ' + num(st.count) + '건</small></b>' +
+        '<small>미전송 ' + num(pc.not_pushed || 0) + ' · 설정 필요 ' + num(pc.pending_config || 0) + ' · 실패 ' + num(pc.failed || 0) + '</small></div>';
+    var list = closeView.snapshots || [];
+    empty.hidden = list.length > 0;
+    if (!list.length) empty.textContent = '이 달의 월 마감 스냅샷이 없습니다. ＋ 월 마감 스냅샷으로 그 달 마감을 저장해 보세요.';
+    body.innerHTML = list.map(closeRowHtml).join('');
+    cards.innerHTML = list.map(closeCardHtml).join('');
+    if (note) note.innerHTML = '월 마감 스냅샷은 수집 로그와 별도로 보관되므로 <b>수집 로그를 삭제하거나 오래된 로그를 정리해도 그대로 남습니다.</b> 청구합계·초과요금은 거래처의 기본료·기본매수·초과단가로 계산했고, 스냅샷을 만들 때 수정할 수 있습니다.';
+  }
+  function pushSnapshot(id) {
+    var snap = findSnapshot(id);
+    if (!snap) { toast('스냅샷을 찾지 못했습니다.'); return; }
+    api('POST', '/api/sheet-sync/push', { json: { snapshot_id: id } }).then(function (res) {
+      if (res.pending_config) toast('스냅샷은 그대로 있습니다. ' + (res.message || '시트 연동 설정(웹훅 URL·공유 시크릿)을 먼저 저장해 주세요.'));
+      else if (res.pushed) toast('시트로 보냈습니다' + (res.range ? ' (' + res.range + ')' : ''));
+      else toast('시트 전송 결과를 확인해 주세요');
+      return loadSnapshots(true);
+    }).catch(function (err) {
+      toast('시트 전송 실패: ' + err.message);
+      loadSnapshots(true);
+    });
+  }
+  function updateSnapshotStatus(id, status) {
+    var snap = findSnapshot(id);
+    var prev = snap ? snap.billed_status : '';
+    api('PATCH', '/api/meter/snapshots/' + encodeURIComponent(id), { json: { billed_status: status } }).then(function () {
+      toast('청구 상태를 ' + (CLOSE_STATUS_LABEL[status] || status) + '(으)로 바꿨습니다');
+      return loadSnapshots(true);
+    }).catch(function (err) {
+      toast('상태 변경 실패: ' + err.message);
+      if (snap) snap.billed_status = prev;
+      renderCloseView();
+    });
+  }
+  function deleteSnapshot(id) {
+    var snap = findSnapshot(id);
+    if (!snap) return;
+    var locked = snap.billed_status === 'billed' || snap.billed_status === 'paid';
+    confirmModal('월 마감 스냅샷 삭제', '<b>' + esc(snap.client_name || '거래처') + '</b> · ' + esc(monthLabel(snap.billing_month)) + ' 스냅샷을 삭제합니다.' +
+      (locked ? '<br><b>청구·입금완료</b> 상태의 스냅샷입니다. 정말 삭제합니다.' : '') +
+      '<br>수집 로그 원본은 삭제되지 않습니다.', '삭제', function () {
+      var q = locked ? '?force=1' : '';
+      api('DELETE', '/api/meter/snapshots/' + encodeURIComponent(id) + q).then(function () {
+        closeModal();
+        toast('스냅샷을 삭제했습니다');
+        loadSnapshots(true);
+      }).catch(function (err) { toast('삭제 실패: ' + err.message); });
+    });
+  }
+
+  /* ---------------- 월 마감 스냅샷 만들기 모달 ---------------- */
+  function kstTodayStr() {
+    var d = new Date();
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+  function lastDateOfMonth(m) {
+    var p = String(m).split('-');
+    var d = new Date(Number(p[0]), Number(p[1]), 0).getDate();
+    return m + '-' + pad(d);
+  }
+  function closeClientOptions() {
+    var list = state.clients.slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+    return list.map(function (c) {
+      var no = clientManageLabel(c);
+      return '<option value="' + esc(c.id) + '">' + esc(c.name + (no ? ' (' + no + ')' : '')) + '</option>';
+    }).join('');
+  }
+  function closeDeviceOptions(clientId) {
+    var devs = meterDevicesOfClient(clientId);
+    if (!devs.length) return '<option value="">자동 수집 기기 없음 (수동 마감)</option>';
+    var c = clientById(clientId);
+    var sn = c ? String(c.serial || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase() : '';
+    devs = devs.slice().sort(function (a, b) {
+      var am = sn && String(a.serial || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase() === sn ? 0 : 1;
+      var bm = sn && String(b.serial || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase() === sn ? 0 : 1;
+      return am - bm;
+    });
+    return devs.map(function (d) {
+      var sub = [deviceManageLabel(d), d.model, d.serial].filter(Boolean).join(' · ');
+      return '<option value="' + esc(d.id) + '">' + esc(sub || d.id) + '</option>';
+    }).join('');
+  }
+  function closeDraftKey() {
+    return [$('#cmClient').value, $('#cmDevice').value, $('#cmMonth').value, $('#cmDate').value].join('|');
+  }
+  function openCloseModal(preset) {
+    preset = preset || {};
+    if (!state.clients.length) { toast('거래처가 없습니다.'); return; }
+    var defaultClient = preset.client_id || state.clients[0].id;
+    var defaultMonth = preset.month || closeMonth();
+    var defaultDate = defaultMonth === kstMonth() ? kstTodayStr() : lastDateOfMonth(defaultMonth);
+    closeDraft = { preview: null, selectedLogId: null, forceOverwrite: false, key: '' };
+    var body =
+      '<div class="mrow">' +
+        '<div class="mfield"><label for="cmClient">거래처 <em>*</em></label><select id="cmClient">' + closeClientOptions() + '</select></div>' +
+        '<div class="mfield"><label for="cmDevice">기기</label><select id="cmDevice">' + closeDeviceOptions(defaultClient) + '</select></div>' +
+      '</div>' +
+      '<div class="mrow">' +
+        '<div class="mfield"><label for="cmMonth">귀속 월 <em>*</em></label><input id="cmMonth" type="month" value="' + esc(defaultMonth) + '"></div>' +
+        '<div class="mfield"><label for="cmDate">기준 날짜 <em>*</em></label><input id="cmDate" type="date" value="' + esc(defaultDate) + '"></div>' +
+      '</div>' +
+      '<p class="mc-hint">기준 날짜에 가까운 <b>정상 수집 로그</b>에서 카운터를 가져옵니다. <b>후보 조회</b>를 누르면 그 날짜·인접 날짜 로그와 전월값, 계산 결과를 보여 드립니다.</p>' +
+      '<div class="mc-preview" id="cmPreview" hidden></div>' +
+      '<p class="m-error" id="cmErr"></p>';
+    openModal({
+      title: '월 마감 스냅샷 만들기',
+      body: body,
+      foot: '<button type="button" class="btn btn-ghost" data-close>취소</button>' +
+        '<button type="button" class="btn btn-ghost" id="cmPreviewBtn">후보 조회</button>' +
+        '<button type="button" class="btn btn-primary" id="cmSaveBtn">스냅샷 저장만</button>' +
+        '<button type="button" class="btn btn-primary" id="cmPushBtn">저장 + 시트로 보내기</button>',
+      onMount: function () {
+        var clientSel = $('#cmClient'), devSel = $('#cmDevice');
+        clientSel.value = defaultClient;
+        devSel.innerHTML = closeDeviceOptions(defaultClient);
+        function invalidate() {
+          if (closeDraft.key && closeDraft.key !== closeDraftKey()) {
+            closeDraft.preview = null; closeDraft.selectedLogId = null; closeDraft.forceOverwrite = false;
+            var pv = $('#cmPreview'); if (pv) { pv.hidden = true; pv.innerHTML = ''; }
+          }
+        }
+        clientSel.addEventListener('change', function () { devSel.innerHTML = closeDeviceOptions(clientSel.value); invalidate(); });
+        ['cmDevice', 'cmMonth', 'cmDate'].forEach(function (id) {
+          var el = $('#' + id); if (el) el.addEventListener('change', invalidate);
+        });
+        $('#cmPreviewBtn').addEventListener('click', function () { runClosePreview(); });
+        $('#cmSaveBtn').addEventListener('click', function () { saveCloseFromModal(false, this); });
+        $('#cmPushBtn').addEventListener('click', function () { saveCloseFromModal(true, this); });
+        var pv = $('#cmPreview');
+        pv.addEventListener('input', function (e) {
+          if (e.target && ['cmCurrBw', 'cmCurrColor', 'cmPrevBw', 'cmPrevColor'].indexOf(e.target.id) >= 0) updateCloseCalc();
+        });
+        pv.addEventListener('click', function (e) {
+          var b = e.target.closest ? e.target.closest('[data-cm-log]') : null;
+          if (b) selectCloseCandidate(Number(b.getAttribute('data-cm-log')));
+        });
+      }
+    });
+  }
+  function closePreviewQuery() {
+    var qs = 'client_id=' + encodeURIComponent($('#cmClient').value) +
+      '&month=' + encodeURIComponent($('#cmMonth').value) +
+      '&date=' + encodeURIComponent($('#cmDate').value);
+    var dev = $('#cmDevice').value;
+    if (dev) qs += '&device_id=' + encodeURIComponent(dev);
+    return qs;
+  }
+  function runClosePreview() {
+    var errEl = $('#cmErr');
+    if (errEl) errEl.textContent = '';
+    var clientId = $('#cmClient').value, month = $('#cmMonth').value, date = $('#cmDate').value;
+    if (!clientId) { if (errEl) errEl.textContent = '거래처를 선택해 주세요.'; return Promise.resolve(null); }
+    if (!/^\d{4}-\d{2}$/.test(month)) { if (errEl) errEl.textContent = '귀속 월을 선택해 주세요.'; return Promise.resolve(null); }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { if (errEl) errEl.textContent = '기준 날짜를 선택해 주세요.'; return Promise.resolve(null); }
+    var btn = $('#cmPreviewBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '조회 중…'; }
+    return api('GET', '/api/meter/snapshots/preview?' + closePreviewQuery()).then(function (res) {
+      if (btn) { btn.disabled = false; btn.textContent = '후보 조회'; }
+      closeDraft.preview = res;
+      closeDraft.key = closeDraftKey();
+      closeDraft.forceOverwrite = false;
+      closeDraft.selectedLogId = res.candidate ? res.candidate.id : null;
+      renderClosePreview();
+      return res;
+    }).catch(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = '후보 조회'; }
+      if (errEl) errEl.textContent = (err && err.message) || '후보 조회에 실패했습니다.';
+      var pv = $('#cmPreview'); if (pv) { pv.hidden = true; pv.innerHTML = ''; }
+      closeDraft.preview = null;
+      return null;
+    });
+  }
+  function closePrevSourceLabel(src) {
+    if (src === 'snapshot') return '직전 월 스냅샷';
+    if (src === 'counter') return '전월 카운터(counters)';
+    if (src === 'client_start') return '거래처 시작 카운터';
+    return '자동 없음(직접 입력)';
+  }
+  function renderClosePreview() {
+    var pv = $('#cmPreview');
+    var p = closeDraft.preview;
+    if (!pv || !p) return;
+    var notePrev = $('#cmNote') ? $('#cmNote').value : '';
+    var cand = null;
+    (p.candidates || []).forEach(function (c) { if (c.id === closeDraft.selectedLogId) cand = c; });
+    if (!cand && p.candidate && p.candidate.id === closeDraft.selectedLogId) cand = p.candidate;
+    var warnHtml = '';
+    var seen = {};
+    (p.warnings || []).concat(cand ? (cand.warnings || []) : []).forEach(function (w) {
+      if (!w || seen[w.code + w.message]) return; seen[w.code + w.message] = 1;
+      var cls = (w.code === 'nearest_log' || w.code === 'log_outside_month') ? 'is-info' : 'is-warn';
+      warnHtml += '<li class="' + cls + '">' + esc(w.message) + '</li>';
+    });
+    var prevBwVal = p.prev.prev_bw !== null ? p.prev.prev_bw : 0;
+    var prevColorVal = p.prev.prev_color !== null ? p.prev.prev_color : 0;
+    var currBwVal = cand ? cand.mono : '';
+    var currColorVal = cand ? cand.color : '';
+    var fee = p.fees || {};
+    var html = '';
+    if (warnHtml) html += '<ul class="mc-warn-list">' + warnHtml + '</ul>';
+    if (p.existing) html += '<p class="mc-existing">이 달 스냅샷이 이미 있습니다(' + esc(CLOSE_STATUS_LABEL[p.existing.billed_status] || p.existing.billed_status) + ' · ' + num(p.existing.total_fee) + '원). 저장하면 기존 스냅샷을 덮어씁니다.</p>';
+    html += '<div class="mc-cand-head"><b>후보 로그</b>' + (cand ? ('<span class="log-badge ' + (cand.ok ? 'is-ok' : 'is-warn') + '">' + (cand.ok ? '정상' : '주의') + '</span>') : '<span class="log-badge is-warn">후보 없음</span>') + '</div>';
+    if (p.candidates && p.candidates.length) {
+      html += '<div class="mc-cands" role="listbox" aria-label="후보 로그 선택">' + p.candidates.map(function (c) {
+        var on = cand && c.id === cand.id;
+        var tags = [];
+        if (c.is_exact) tags.push('기준일');
+        if (!c.ok) tags.push('주의');
+        return '<button type="button" role="option" aria-selected="' + (on ? 'true' : 'false') + '" class="mc-cand' + (on ? ' is-on' : '') + '" data-cm-log="' + c.id + '">' +
+          '<b>' + esc(c.kst_date) + '</b><span>흑 ' + num(c.mono) + ' · 컬러 ' + num(c.color) + '</span>' +
+          '<small>' + esc(c.status || '') + (tags.length ? ' · ' + tags.join(' · ') : '') + (c.distance_days ? ' · ' + (c.distance_days > 0 ? '+' : '') + c.distance_days + '일' : '') + '</small></button>';
+      }).join('') + '</div>';
+    }
+    html += '<div class="mc-edit-grid">' +
+      '<div class="mfield"><label for="cmPrevBw">전월 흑백</label><input id="cmPrevBw" type="number" min="0" step="1" inputmode="numeric" value="' + esc(prevBwVal) + '"></div>' +
+      '<div class="mfield"><label for="cmCurrBw">당월 흑백</label><input id="cmCurrBw" type="number" min="0" step="1" inputmode="numeric" value="' + esc(currBwVal) + '"></div>' +
+      '<div class="mfield"><label for="cmPrevColor">전월 컬러</label><input id="cmPrevColor" type="number" min="0" step="1" inputmode="numeric" value="' + esc(prevColorVal) + '"></div>' +
+      '<div class="mfield"><label for="cmCurrColor">당월 컬러</label><input id="cmCurrColor" type="number" min="0" step="1" inputmode="numeric" value="' + esc(currColorVal) + '"></div>' +
+      '</div>' +
+      '<p class="mc-hint">전월값 출처: <b>' + esc(closePrevSourceLabel(p.prev.source_bw)) + '</b>' + (p.prev.source_month ? ' (' + esc(p.prev.source_month) + ')' : '') +
+        ' · 기본료 ' + num(fee.base_fee) + '원 · 기본매수 흑 ' + num(fee.basic_bw) + ' / 컬러 ' + num(fee.basic_color) +
+        ' · 초과단가 흑 ' + num(fee.over_bw) + '원 / 컬러 ' + num(fee.over_color) + '원</p>' +
+      '<div class="mc-calc" id="cmCalc"></div>' +
+      '<div class="mfield"><label for="cmNote">메모 (선택)</label><input id="cmNote" type="text" maxlength="500" placeholder="예: 이번 달 검침 마감" value="' + esc(notePrev) + '"></div>';
+    pv.innerHTML = html;
+    pv.hidden = false;
+    updateCloseCalc();
+  }
+  function updateCloseCalc() {
+    var el = $('#cmCalc');
+    var p = closeDraft.preview;
+    if (!el || !p) return;
+    var fee = p.fees || {};
+    var pv = function (id) { var e = $(id); return e && e.value !== '' ? Number(e.value) : NaN; };
+    var pb = pv('#cmPrevBw'), cb = pv('#cmCurrBw'), pc = pv('#cmPrevColor'), cc = pv('#cmCurrColor');
+    if (isNaN(pb) || isNaN(cb) || isNaN(pc) || isNaN(cc)) {
+      el.innerHTML = '<span class="mc-calc-empty">전월·당월 카운터를 숫자로 입력해 주세요.</span>';
+      return;
+    }
+    var usedBw = Math.max(0, cb - pb), usedColor = Math.max(0, cc - pc);
+    var extraBw = Math.max(0, usedBw - (fee.basic_bw || 0)) * (fee.over_bw || 0);
+    var extraColor = Math.max(0, usedColor - (fee.basic_color || 0)) * (fee.over_color || 0);
+    var extra = extraBw + extraColor;
+    var total = (fee.base_fee || 0) + extra;
+    el.innerHTML = '<span>사용 <b>흑 ' + num(usedBw) + ' · 컬러 ' + num(usedColor) + '</b></span>' +
+      '<span>초과요금 <b>' + num(extra) + '원</b></span>' +
+      '<span>청구합계 <b>' + num(total) + '원</b></span>' +
+      '<small>' + (p.vat_included ? 'VAT 포함 설정' : 'VAT 별도') + (cb < pb || cc < pc ? ' · 당월이 전월보다 작습니다' : '') + '</small>';
+  }
+  function selectCloseCandidate(id) {
+    var p = closeDraft.preview;
+    if (!p) return;
+    var hit = null;
+    (p.candidates || []).forEach(function (c) { if (c.id === id) hit = c; });
+    if (!hit) return;
+    closeDraft.selectedLogId = id;
+    closeDraft.forceOverwrite = false;
+    var cb = $('#cmCurrBw'), cc = $('#cmCurrColor');
+    if (cb) cb.value = hit.mono;
+    if (cc) cc.value = hit.color;
+    renderClosePreview();
+  }
+  function saveCloseFromModal(thenPush, btn) {
+    var errEl = $('#cmErr');
+    if (errEl) errEl.textContent = '';
+    var ensure = (closeDraft.preview && closeDraft.key === closeDraftKey()) ? Promise.resolve(closeDraft.preview) : runClosePreview();
+    ensure.then(function (p) {
+      if (!p) return;
+      var cand = null;
+      (p.candidates || []).forEach(function (c) { if (c.id === closeDraft.selectedLogId) cand = c; });
+      if (!cand && p.candidate && p.candidate.id === closeDraft.selectedLogId) cand = p.candidate;
+      var numVal = function (id) { var e = $(id); if (!e || e.value === '') return undefined; var n = Number(e.value); return isFinite(n) ? n : undefined; };
+      var body = {
+        client_id: $('#cmClient').value,
+        device_id: $('#cmDevice').value || '',
+        billing_month: $('#cmMonth').value,
+        basis_date: $('#cmDate').value,
+        prev_bw: numVal('#cmPrevBw') !== undefined ? numVal('#cmPrevBw') : 0,
+        prev_color: numVal('#cmPrevColor') !== undefined ? numVal('#cmPrevColor') : 0,
+        note: $('#cmNote') ? $('#cmNote').value : '',
+        overwrite: !!(p.existing || closeDraft.forceOverwrite)
+      };
+      var cbw = numVal('#cmCurrBw'), ccol = numVal('#cmCurrColor');
+      if (cbw !== undefined) body.curr_bw = cbw;
+      if (ccol !== undefined) body.curr_color = ccol;
+      if (cand) body.source_log_id = cand.id;
+      var btnSave = $('#cmSaveBtn'), btnPush = $('#cmPushBtn');
+      var reEnable = function () {
+        if (btnSave) { btnSave.disabled = false; btnSave.textContent = '스냅샷 저장만'; }
+        if (btnPush) { btnPush.disabled = false; btnPush.textContent = '저장 + 시트로 보내기'; }
+      };
+      if (btnSave) { btnSave.disabled = true; if (!thenPush) btnSave.textContent = '저장 중…'; }
+      if (btnPush) { btnPush.disabled = true; if (thenPush) btnPush.textContent = '저장·전송 중…'; }
+      api('POST', '/api/meter/snapshots', { json: body }).then(function (saved) {
+        if (!thenPush) return { saved: saved, push: null };
+        return api('POST', '/api/sheet-sync/push', { json: { snapshot_id: saved.snapshot.id } }).then(function (pr) { return { saved: saved, push: pr }; });
+      }).then(function (out) {
+        reEnable();
+        closeModal();
+        setCounterView('close');
+        loadSnapshots(true);
+        if (!thenPush) {
+          toast(out.saved.overwritten ? '월 마감 스냅샷을 덮어썼습니다' : '월 마감 스냅샷을 저장했습니다');
+          return;
+        }
+        var pr = out.push || {};
+        if (pr.pending_config) toast('스냅샷은 저장되었습니다. ' + (pr.message || '시트 연동 설정(웹훅 URL·공유 시크릿)을 먼저 저장해 주세요.'));
+        else if (pr.pushed) toast('스냅샷 저장 + 시트로 보냈습니다' + (pr.range ? ' (' + pr.range + ')' : ''));
+        else toast('스냅샷은 저장했지만 시트 전송 결과를 확인해 주세요');
+      }).catch(function (err) {
+        reEnable();
+        if (err && err.status === 409 && err.data && err.data.code === 'snapshot_exists') {
+          closeDraft.forceOverwrite = true;
+          if (errEl) errEl.textContent = '이 달 스냅샷이 이미 있습니다. 한 번 더 누르면 덮어씁니다.';
+          return;
+        }
+        if (err && err.status === 502) {
+          closeModal();
+          setCounterView('close');
+          loadSnapshots(true);
+          toast('스냅샷은 저장했지만 시트 전송 실패: ' + err.message);
+          return;
+        }
+        if (errEl) errEl.textContent = (err && err.message) || '저장에 실패했습니다.';
+      });
+    });
+  }
+
+  /* ---------------- 시트 연동 설정 모달 ---------------- */
+  function loadSheetModalData() {
+    return Promise.all([
+      api('GET', '/api/sheet-sync/settings'),
+      api('GET', '/api/sheet-sync/mappings')
+    ]).then(function (res) {
+      sheetModalState.settings = (res[0] && res[0].settings) || {};
+      sheetModalState.mappings = (res[1] && res[1].mappings) || [];
+      return sheetModalState;
+    });
+  }
+  function openSheetSyncModal(mode, mapping) {
+    loadSheetModalData().then(function () {
+      sheetModalState.mode = mode || 'main';
+      sheetModalState.editing = mapping || null;
+      renderSheetSyncModal();
+    }).catch(function (err) { toast('시트 연동 설정을 불러오지 못했습니다: ' + err.message); });
+  }
+  function mappingColsText(m) {
+    return [m.date_col, m.bw_col, m.color_col, m.total_col].filter(Boolean).join(' / ');
+  }
+  function renderSheetSyncModal() {
+    if (sheetModalState.mode === 'edit') { renderMappingEditModal(); return; }
+    var s = sheetModalState.settings || {};
+    var maps = sheetModalState.mappings || [];
+    var mapRows = maps.map(function (m) {
+      return '<tr>' +
+        '<td><b>' + esc(m.client_name || '') + '</b>' + manageBadgeHtml(m.dev_manage_no || m.client_manage_no, 'manage-badge--sm') +
+          '<span class="log-sub">' + esc([m.dev_serial, m.dev_model].filter(Boolean).join(' · ') || '기본(기기 없음)') + '</span></td>' +
+        '<td><b>' + esc(m.tab_name) + '</b><span class="log-sub">' + esc(m.spreadsheet_id || '기본 스프레드시트') + '</span></td>' +
+        '<td>' + (m.billing_day ? m.billing_day + '일' : '–') + '</td>' +
+        '<td>' + esc(mappingColsText(m)) + '<span class="log-sub">헤더 ' + esc(String(m.header_row)) + '행' + (m.month_format ? ' · ' + esc(m.month_format) : '') + '</span></td>' +
+        '<td>' + (m.enabled ? '<span class="log-badge is-ok">사용</span>' : '<span class="log-badge is-delay">꺼짐</span>') + '</td>' +
+        '<td><div class="mc-actions"><button type="button" class="btn btn-ghost btn-sm" data-map-edit="' + esc(m.id) + '">수정</button>' +
+          '<button type="button" class="btn btn-danger-ghost btn-sm" data-map-del="' + esc(m.id) + '">삭제</button></div></td>' +
+      '</tr>';
+    }).join('');
+    var body =
+      '<section class="ss-sec"><h4>전역 설정</h4>' +
+        '<div class="mfield"><label for="ssWebhook">웹훅 URL (Apps Script 웹 앱 URL)</label>' +
+          '<input id="ssWebhook" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" value="' + esc(s.webhook_url || '') + '">' +
+          '<span class="hint">https:// 로 시작하는 주소만 저장됩니다. 비워 두면 시트 전송 시 &quot;설정 필요&quot;로 저장만 됩니다.</span></div>' +
+        '<div class="mrow">' +
+          '<div class="mfield"><label for="ssSecret">공유 시크릿 ' + (s.webhook_secret_configured ? '<span class="ss-on">저장됨</span>' : '<span class="ss-off">미설정</span>') + '</label>' +
+            '<input id="ssSecret" type="password" autocomplete="new-password" placeholder="' + (s.webhook_secret_configured ? '바꾸려면 새 값 입력 (비워 두면 유지)' : '8자 이상 · Apps Script WEBHOOK_SECRET 과 같은 값') + '">' +
+            '<span class="hint">암호화(AES-GCM)해서 저장하고 화면·응답에는 다시 보여 주지 않습니다.</span></div>' +
+          '<div class="mfield"><label for="ssSheetId">기본 스프레드시트 ID</label>' +
+            '<input id="ssSheetId" type="text" autocomplete="off" spellcheck="false" placeholder="매핑에 ID가 없을 때 쓰는 기본 값" value="' + esc(s.default_spreadsheet_id || '') + '"></div>' +
+        '</div>' +
+        '<div class="mrow">' +
+          '<div class="mfield"><label for="ssPushMode">기본 전송 방식</label><select id="ssPushMode">' +
+            '<option value="manual"' + (s.default_push_mode !== 'auto' ? ' selected' : '') + '>수동 (포털에서 버튼으로 보내기)</option>' +
+            '<option value="auto"' + (s.default_push_mode === 'auto' ? ' selected' : '') + '>자동 (월 1회 예약 호출로 일괄 마감·전송)</option>' +
+          '</select><span class="hint">자동은 예약 호출(API 자동 모드)의 기본값입니다.</span></div>' +
+          '<div class="mfield"><label>부가세 표시</label><label class="ss-check"><input id="ssVat" type="checkbox"' + (s.vat_included ? ' checked' : '') + '> 스냅샷 금액에 VAT 포함으로 표시</label></div>' +
+        '</div>' +
+        '<div class="ss-actions"><button type="button" class="btn btn-ghost btn-sm" id="ssClearSecretBtn"' + (s.webhook_secret_configured ? '' : ' hidden') + '>저장된 시크릿 지우기</button>' +
+          '<button type="button" class="btn btn-primary btn-sm" id="ssSaveBtn">전역 설정 저장</button></div>' +
+        '<p class="m-error" id="ssErr"></p>' +
+      '</section>' +
+      '<section class="ss-sec"><div class="ss-sec-head"><h4>거래처 · 기기별 시트 매핑</h4><button type="button" class="btn btn-ghost btn-sm" id="mapAddBtn">＋ 매핑 추가</button></div>' +
+        (maps.length
+          ? '<div class="table-wrap ss-table-wrap"><table class="sheet-table ss-table"><thead><tr><th>거래처 · 기기</th><th>탭</th><th>기준일</th><th>열 (날짜/흑백/컬러/합계)</th><th>사용</th><th>관리</th></tr></thead><tbody>' + mapRows + '</tbody></table></div>'
+          : '<p class="ss-empty">아직 등록된 시트 매핑이 없습니다. <b>＋ 매핑 추가</b>로 거래처·기기의 탭 이름과 열 문자를 지정해 주세요.</p>') +
+        '<p class="mc-hint">탭 이름·열 문자·정산 기준일은 모두 여기서 저장한 값만 사용합니다(코드에 고정된 값 없음).</p>' +
+      '</section>';
+    openModal({
+      title: '시트 연동 설정',
+      wide: true,
+      body: body,
+      foot: '<button type="button" class="btn btn-ghost" data-close>닫기</button>',
+      onMount: bindSheetSyncModalMain
+    });
+  }
+  function bindSheetSyncModalMain() {
+    var saveBtn = $('#ssSaveBtn');
+    if (saveBtn) saveBtn.addEventListener('click', function () {
+      var errEl = $('#ssErr');
+      if (errEl) errEl.textContent = '';
+      var payload = {
+        webhook_url: $('#ssWebhook').value.trim(),
+        default_spreadsheet_id: $('#ssSheetId').value.trim(),
+        default_push_mode: $('#ssPushMode').value,
+        vat_included: !!$('#ssVat').checked
+      };
+      var sec = $('#ssSecret').value.trim();
+      if (sec) payload.webhook_secret = sec;
+      saveBtn.disabled = true; saveBtn.textContent = '저장 중…';
+      api('PUT', '/api/sheet-sync/settings', { json: payload }).then(function (res) {
+        sheetModalState.settings = res.settings || {};
+        toast('시트 연동 설정을 저장했습니다');
+        renderSheetSyncModal();
+      }).catch(function (err) {
+        saveBtn.disabled = false; saveBtn.textContent = '전역 설정 저장';
+        if (errEl) errEl.textContent = (err && err.message) || '저장에 실패했습니다.';
+      });
+    });
+    var clearBtn = $('#ssClearSecretBtn');
+    if (clearBtn) clearBtn.addEventListener('click', function () {
+      api('PUT', '/api/sheet-sync/settings', { json: { clear_webhook_secret: true } }).then(function (res) {
+        sheetModalState.settings = res.settings || {};
+        toast('저장된 공유 시크릿을 지웠습니다');
+        renderSheetSyncModal();
+      }).catch(function (err) { toast('시크릿 삭제 실패: ' + err.message); });
+    });
+    var addBtn = $('#mapAddBtn');
+    if (addBtn) addBtn.addEventListener('click', function () { sheetModalState.mode = 'edit'; sheetModalState.editing = null; renderSheetSyncModal(); });
+    $$('[data-map-edit]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var id = b.getAttribute('data-map-edit');
+        var m = null;
+        (sheetModalState.mappings || []).forEach(function (x) { if (x.id === id) m = x; });
+        sheetModalState.mode = 'edit'; sheetModalState.editing = m; renderSheetSyncModal();
+      });
+    });
+    $$('[data-map-del]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var id = b.getAttribute('data-map-del');
+        var m = null;
+        (sheetModalState.mappings || []).forEach(function (x) { if (x.id === id) m = x; });
+        confirmModal('시트 매핑 삭제', '<b>' + esc(m ? m.client_name : '') + '</b>' + (m && m.tab_name ? ' · ' + esc(m.tab_name) : '') + ' 매핑을 삭제합니다. 이미 보낸 시트 값은 그대로 남습니다.', '삭제', function () {
+          api('DELETE', '/api/sheet-sync/mappings/' + encodeURIComponent(id)).then(function () {
+            closeModal();
+            toast('매핑을 삭제했습니다');
+            openSheetSyncModal('main');
+          }).catch(function (err) { toast('매핑 삭제 실패: ' + err.message); });
+        });
+      });
+    });
+  }
+  function renderMappingEditModal() {
+    var m = sheetModalState.editing || {};
+    var clientId = m.client_id || (state.clients.length ? state.clients[0].id : '');
+    var body =
+      '<div class="mrow">' +
+        '<div class="mfield"><label for="mpClient">거래처 <em>*</em></label><select id="mpClient">' + closeClientOptions() + '</select></div>' +
+        '<div class="mfield"><label for="mpDevice">기기</label><select id="mpDevice">' + closeDeviceOptions(clientId) + '</select></div>' +
+      '</div>' +
+      '<div class="mrow">' +
+        '<div class="mfield"><label for="mpTab">시트 탭 이름 <em>*</em></label><input id="mpTab" type="text" maxlength="100" placeholder="예: 거래처 탭 이름" value="' + esc(m.tab_name || '') + '"></div>' +
+        '<div class="mfield"><label for="mpSheet">스프레드시트 ID (선택)</label><input id="mpSheet" type="text" maxlength="120" autocomplete="off" spellcheck="false" placeholder="비우면 기본 스프레드시트 ID 사용" value="' + esc(m.spreadsheet_id || '') + '"></div>' +
+      '</div>' +
+      '<div class="mrow mc-col-row">' +
+        '<div class="mfield"><label for="mpDateCol">날짜 열 <em>*</em></label><input id="mpDateCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="예: B" value="' + esc(m.date_col || '') + '"></div>' +
+        '<div class="mfield"><label for="mpBwCol">흑백 카운터 열 <em>*</em></label><input id="mpBwCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="예: J" value="' + esc(m.bw_col || '') + '"></div>' +
+        '<div class="mfield"><label for="mpColorCol">컬러 카운터 열 <em>*</em></label><input id="mpColorCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="예: K" value="' + esc(m.color_col || '') + '"></div>' +
+        '<div class="mfield"><label for="mpTotalCol">합계 열 (선택)</label><input id="mpTotalCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="비워도 됨" value="' + esc(m.total_col || '') + '"></div>' +
+      '</div>' +
+      '<div class="mrow">' +
+        '<div class="mfield"><label for="mpHeaderRow">헤더 행 <em>*</em></label><input id="mpHeaderRow" type="number" min="1" max="200" step="1" inputmode="numeric" value="' + esc(m.header_row || 5) + '"></div>' +
+        '<div class="mfield"><label for="mpDay">정산 기준일 (선택)</label><input id="mpDay" type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="1~31" value="' + esc(m.billing_day === null || m.billing_day === undefined ? '' : m.billing_day) + '"></div>' +
+        '<div class="mfield"><label for="mpFormat">새 행 날짜 표기 형식 (선택)</label><input id="mpFormat" type="text" maxlength="60" placeholder="예: YY. MM. DD (ddd)" value="' + esc(m.month_format || '') + '"></div>' +
+      '</div>' +
+      '<label class="ss-check"><input id="mpEnabled" type="checkbox"' + (m.enabled === false ? '' : ' checked') + '> 이 매핑 사용 (자동 모드·전송 대상에 포함)</label>' +
+      '<p class="mc-hint">열 문자는 A~ZZZ (예: B, J, AG). 표기 형식 토큰: YYYY·YY(연도), MM·M(월), DD·D(일), ddd(요일: 월·화…). 비우면 실제 날짜 값으로 기록합니다. 같은 달 행이 없으면 표의 마지막 행 다음에 새 행을 만들고 이 형식으로 날짜를 적습니다.</p>' +
+      '<p class="m-error" id="mpErr"></p>';
+    openModal({
+      title: m && m.id ? '시트 매핑 수정' : '시트 매핑 추가',
+      wide: true,
+      body: body,
+      foot: '<button type="button" class="btn btn-ghost" id="mpBackBtn">← 목록으로</button>' +
+        '<button type="button" class="btn btn-primary" id="mpSaveBtn">매핑 저장</button>',
+      onMount: function () {
+        var cs = $('#mpClient'), ds = $('#mpDevice');
+        cs.value = clientId;
+        ds.innerHTML = closeDeviceOptions(clientId);
+        if (m.device_id) {
+          var has = false;
+          Array.prototype.forEach.call(ds.options, function (o) { if (o.value === m.device_id) has = true; });
+          if (has) ds.value = m.device_id;
+          else {
+            ds.insertAdjacentHTML('beforeend', '<option value="' + esc(m.device_id) + '">' + esc(m.device_id) + ' (기존 값)</option>');
+            ds.value = m.device_id;
+          }
+        }
+        cs.addEventListener('change', function () { ds.innerHTML = closeDeviceOptions(cs.value); });
+        $('#mpBackBtn').addEventListener('click', function () {
+          sheetModalState.mode = 'main'; sheetModalState.editing = null; renderSheetSyncModal();
+        });
+        $('#mpSaveBtn').addEventListener('click', function () {
+          var btn = this;
+          var errEl = $('#mpErr');
+          if (errEl) errEl.textContent = '';
+          var payload = {
+            client_id: cs.value,
+            device_id: ds.value || '',
+            spreadsheet_id: $('#mpSheet').value.trim(),
+            tab_name: $('#mpTab').value.trim(),
+            billing_day: $('#mpDay').value === '' ? null : Number($('#mpDay').value),
+            date_col: $('#mpDateCol').value.trim().toUpperCase(),
+            bw_col: $('#mpBwCol').value.trim().toUpperCase(),
+            color_col: $('#mpColorCol').value.trim().toUpperCase(),
+            total_col: $('#mpTotalCol').value.trim().toUpperCase(),
+            header_row: Number($('#mpHeaderRow').value),
+            month_format: $('#mpFormat').value.trim(),
+            enabled: !!$('#mpEnabled').checked
+          };
+          if (m && m.id) payload.id = m.id;
+          var colRe = /^[A-Z]{1,3}$/;
+          if (!payload.tab_name) { if (errEl) errEl.textContent = '시트 탭 이름을 입력해 주세요.'; return; }
+          if (!colRe.test(payload.date_col) || !colRe.test(payload.bw_col) || !colRe.test(payload.color_col)) {
+            if (errEl) errEl.textContent = '날짜·흑백·컬러 열은 A~ZZZ 형식의 열 문자로 입력해 주세요.'; return;
+          }
+          if (payload.total_col && !colRe.test(payload.total_col)) { if (errEl) errEl.textContent = '합계 열은 A~ZZZ 형식으로 입력해 주세요.'; return; }
+          if (!payload.header_row || payload.header_row < 1) { if (errEl) errEl.textContent = '헤더 행은 1 이상의 정수여야 합니다.'; return; }
+          btn.disabled = true; btn.textContent = '저장 중…';
+          api('PUT', '/api/sheet-sync/mappings', { json: payload }).then(function () {
+            toast('시트 매핑을 저장했습니다');
+            return loadSheetModalData();
+          }).then(function () {
+            sheetModalState.mode = 'main'; sheetModalState.editing = null;
+            renderSheetSyncModal();
+          }).catch(function (err) {
+            btn.disabled = false; btn.textContent = '매핑 저장';
+            if (errEl) errEl.textContent = (err && err.message) || '저장에 실패했습니다.';
+          });
+        });
+      }
+    });
+  }
+
+  /* ---------------- 수집 로그 삭제 · 오래된 로그 정리 ---------------- */
+  function deleteLog(logId) {
+    var log = null;
+    (logView.logs || []).forEach(function (l) { if (String(l.id) === String(logId)) log = l; });
+    var when = log ? meterTimeText(log.at) : '';
+    var who = log ? (log.client_name || log.dev_site || '연결 대기 기기') : '';
+    confirmModal('수집 로그 삭제', '<b>' + esc(who) + '</b> ' + esc(when) + ' 수집 로그 1건을 삭제합니다.<br>월 마감 스냅샷은 삭제되지 않습니다.', '삭제', function () {
+      api('DELETE', '/api/meter/logs/' + encodeURIComponent(logId)).then(function (res) {
+        closeModal();
+        toast('수집 로그 1건을 삭제했습니다' + (res && res.snapshots_kept ? ' · 스냅샷 ' + res.snapshots_kept + '건 유지' : ''));
+        clearLogCache();
+        loadLogView(logView.days, true);
+        loadMeterStatus().then(function () { renderMeter(); renderKpis(); renderAlerts(); });
+        closeView.loaded = false;
+        if (state.meter.logs30Loaded) loadMeterHistory();
+      }).catch(function (err) { toast('삭제 실패: ' + err.message); });
+    });
+  }
+  function isoDateLabel(iso) {
+    var t = new Date(iso);
+    if (isNaN(t.getTime())) return '';
+    return t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate());
+  }
+  function purgeDaysValue() {
+    var el = $('#logPurgeDays');
+    var n = el ? Number(el.value) : 180;
+    if (el && el.value === '') return null;
+    if (!isFinite(n) || Math.floor(n) !== n || n < 1 || n > 3650) return null;
+    return n;
+  }
+  function purgePreview() {
+    var days = purgeDaysValue();
+    var note = $('#logPurgeNote');
+    if (days === null) {
+      if (note) { note.textContent = '정리할 일수는 1~3650 사이의 정수로 입력해 주세요.'; note.classList.add('is-warn'); }
+      return Promise.resolve(null);
+    }
+    var btn = $('#logPurgePreviewBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
+    return api('DELETE', '/api/meter/logs?older_than_days=' + days + '&dry_run=1').then(function (res) {
+      if (btn) { btn.disabled = false; btn.textContent = '대상 미리보기'; }
+      purgeState.days = days; purgeState.preview = res;
+      var runBtn = $('#logPurgeRunBtn');
+      if (note) {
+        note.classList.remove('is-warn');
+        note.innerHTML = '<b>' + days + '일</b>보다 오래된 수집 로그 <b>' + num(res.count) + '건</b>' +
+          (res.count ? ' (' + esc(isoDateLabel(res.oldest_at)) + ' ~ ' + esc(isoDateLabel(res.newest_at)) + ')' : '') +
+          '이 삭제 대상입니다. <b>월 마감 스냅샷은 삭제되지 않습니다.</b> (현재 스냅샷 ' + num(res.snapshots_total || 0) + '건 유지)';
+      }
+      if (runBtn) { runBtn.hidden = !(res.count > 0); runBtn.disabled = !(res.count > 0); }
+      return res;
+    }).catch(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = '대상 미리보기'; }
+      if (note) { note.textContent = (err && err.message) || '미리보기에 실패했습니다.'; note.classList.add('is-warn'); }
+      return null;
+    });
+  }
+  function purgeRun() {
+    var p = purgeState.preview;
+    if (!p || !p.count || purgeState.days !== purgeDaysValue()) { toast('먼저 삭제 대상 건수를 미리보기해 주세요.'); return; }
+    var days = purgeState.days;
+    confirmModal('오래된 수집 로그 정리', '<b>' + days + '일</b>보다 오래된 수집 로그 <b>' + num(p.count) + '건</b>을 삭제합니다.<br>월 마감 스냅샷은 삭제되지 않습니다. 이 작업은 되돌릴 수 없습니다.', '정리 실행', function () {
+      api('DELETE', '/api/meter/logs?older_than_days=' + days + '&dry_run=0').then(function (res) {
+        closeModal();
+        toast('오래된 수집 로그 ' + num(res.deleted) + '건을 정리했습니다');
+        purgeState.preview = null;
+        var runBtn = $('#logPurgeRunBtn'); if (runBtn) { runBtn.hidden = true; runBtn.disabled = true; }
+        var note = $('#logPurgeNote');
+        if (note) { note.classList.remove('is-warn'); note.innerHTML = '오래된 수집 로그 ' + num(res.deleted) + '건을 정리했습니다. <b>월 마감 스냅샷은 삭제되지 않았습니다.</b>'; }
+        clearLogCache();
+        loadLogView(logView.days, true);
+        loadMeterStatus().then(function () { renderMeter(); renderKpis(); renderAlerts(); });
+        closeView.loaded = false;
+        if (state.meter.logs30Loaded) loadMeterHistory();
+      }).catch(function (err) { toast('정리 실패: ' + err.message); });
+    });
   }
 
   /* =========================================================
@@ -2150,6 +2909,8 @@
     $('#modalTitle').textContent = opts.title;
     $('#modalBody').innerHTML = opts.body || '';
     $('#modalFoot').innerHTML = opts.foot || '';
+    var mEl = $('#modal');
+    if (mEl) mEl.classList.toggle('is-wide', !!opts.wide);
     $('#modalWrap').hidden = false;
     document.body.style.overflow = 'hidden';
     var first = $('#modalBody input, #modalBody select, #modalBody textarea');
@@ -2243,6 +3004,9 @@
       resetCounterViews();
       state.meterIssued = null;
       state.drawerId = null;
+      closeView = { month: '', loaded: false, loading: false, error: '', snapshots: [], stats: null };
+      closeDraft = { preview: null, selectedLogId: null, forceOverwrite: false, key: '' };
+      purgeState.preview = null;
       showGate('');
       toast('로그아웃했습니다');
     });
@@ -2336,6 +3100,12 @@
       if (closeBtn) { closeModal(); return; }
       var meterApplyBtn = e.target.closest('[data-meter-apply]');
       if (meterApplyBtn) { applyMeterDevice(meterApplyBtn.getAttribute('data-meter-apply'), false); return; }
+      var logDelBtn = e.target.closest('[data-log-del]');
+      if (logDelBtn) { deleteLog(logDelBtn.getAttribute('data-log-del')); return; }
+      var closePushBtn = e.target.closest('[data-close-push]');
+      if (closePushBtn) { pushSnapshot(closePushBtn.getAttribute('data-close-push')); return; }
+      var closeDelBtn = e.target.closest('[data-close-del]');
+      if (closeDelBtn) { deleteSnapshot(closeDelBtn.getAttribute('data-close-del')); return; }
       var meterManageBtn = e.target.closest('[data-meter-manage]');
       if (meterManageBtn) { openDeviceManageModal(meterManageBtn.getAttribute('data-meter-manage')); return; }
       var meterRevokeBtn = e.target.closest('[data-meter-revoke]');
@@ -2360,6 +3130,9 @@
     counterPanel.addEventListener('change', function (e) {
       if (e.target.classList && e.target.classList.contains('cur-in') && state.status === 'missing') {
         renderTable();
+      }
+      if (e.target && e.target.getAttribute && e.target.getAttribute('data-close-status')) {
+        updateSnapshotStatus(e.target.getAttribute('data-close-status'), e.target.value);
       }
     });
     counterPanel.addEventListener('keydown', function (e) {
@@ -2396,6 +3169,21 @@
     if (tonerRefreshBtn) tonerRefreshBtn.addEventListener('click', refreshMeter);
     var logsRefreshBtn = $('#logsRefreshBtn');
     if (logsRefreshBtn) logsRefreshBtn.addEventListener('click', refreshMeter);
+    var closeRefreshBtn = $('#closeRefreshBtn');
+    if (closeRefreshBtn) closeRefreshBtn.addEventListener('click', function () { loadSnapshots(true); });
+    var closeCreateBtn = $('#closeCreateBtn');
+    if (closeCreateBtn) closeCreateBtn.addEventListener('click', function () { openCloseModal(); });
+    var sheetSyncSettingsBtn = $('#sheetSyncSettingsBtn');
+    if (sheetSyncSettingsBtn) sheetSyncSettingsBtn.addEventListener('click', function () { openSheetSyncModal('main'); });
+    var logPurgePreviewBtn = $('#logPurgePreviewBtn');
+    if (logPurgePreviewBtn) logPurgePreviewBtn.addEventListener('click', purgePreview);
+    var logPurgeRunBtn = $('#logPurgeRunBtn');
+    if (logPurgeRunBtn) logPurgeRunBtn.addEventListener('click', purgeRun);
+    var logPurgeDays = $('#logPurgeDays');
+    if (logPurgeDays) logPurgeDays.addEventListener('input', function () {
+      purgeState.preview = null;
+      var rb = $('#logPurgeRunBtn'); if (rb) { rb.hidden = true; rb.disabled = true; }
+    });
 
     /* 모달 / 드로어 닫기 */
     $('#modalClose').addEventListener('click', closeModal);

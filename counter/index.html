@@ -96,6 +96,7 @@
         <button type="button" class="cview" role="tab" aria-selected="false" id="cviewToner" data-cview="toner">🧴 토너 보급 <em id="cviewTonerBadge" hidden></em></button>
         <button type="button" class="cview" role="tab" aria-selected="false" id="cviewLogs" data-cview="logs">🗂 수집 로그</button>
         <button type="button" class="cview" role="tab" aria-selected="false" id="cviewMonthly" data-cview="monthly">📅 월별 요약</button>
+        <button type="button" class="cview" role="tab" aria-selected="false" id="cviewClose" data-cview="close">🧾 월 마감 · 시트</button>
       </div>
 
       <div class="cview-pane" id="cviewPaneSheet" data-cview-pane="sheet" role="tabpanel" aria-labelledby="cviewSheet">
@@ -229,7 +230,15 @@
                 <option value="0">전체 기간</option>
               </select>
             </div>
+            <div class="logs-purge" role="group" aria-label="오래된 수집 로그 정리">
+              <label for="logPurgeDays" class="logs-purge-label">오래된 로그 정리</label>
+              <input id="logPurgeDays" type="number" min="1" max="3650" step="1" value="180" inputmode="numeric" aria-label="오래된 로그 기준 일수">
+              <span class="logs-purge-unit">일 이전</span>
+              <button type="button" class="btn btn-ghost btn-sm" id="logPurgePreviewBtn">대상 미리보기</button>
+              <button type="button" class="btn btn-danger btn-sm" id="logPurgeRunBtn" hidden>정리 실행</button>
+            </div>
           </div>
+          <p class="logs-purge-note" id="logPurgeNote">지정한 일수보다 오래된 수집 로그만 지웁니다. <b>월 마감 스냅샷은 삭제되지 않습니다.</b></p>
           <div class="filter-rows logs-filters">
             <div class="chip-group" id="logFilters" role="group" aria-label="수집 상태 필터"></div>
             <span class="logs-note" id="logCountNote"></span>
@@ -246,6 +255,7 @@
                   <th scope="col" class="num">합계</th>
                   <th scope="col">토너 잔량 K/C/M/Y</th>
                   <th scope="col">에이전트</th>
+                  <th scope="col">관리</th>
                 </tr>
               </thead>
               <tbody id="logsBody"></tbody>
@@ -291,6 +301,49 @@
           </div>
           <div class="logs-cards ms-cards" id="monthlyCards"></div>
           <p class="sheet-note" id="monthlyNote"></p>
+        </section>
+      </div>
+
+      <!-- 월 마감 · 시트 연동 -->
+      <div class="cview-pane" id="cviewPaneClose" data-cview-pane="close" role="tabpanel" aria-labelledby="cviewClose" hidden>
+        <section class="mc-board" aria-labelledby="closeTitle">
+          <header class="tv-head">
+            <div>
+              <h3 id="closeTitle"><span class="meter-dot" aria-hidden="true"></span>월 마감 · 시트 연동 <span class="meter-tag">스냅샷 · 시트로 보내기</span></h3>
+              <p class="tv-sub">그 달의 검침값을 <b>월 마감 스냅샷</b>으로 따로 보관합니다(수집 로그를 지워도 유지). 스냅샷을 <b>시트로 보내기</b>로 지정한 구글 시트 탭에 기록할 수 있습니다.</p>
+            </div>
+            <div class="meter-head-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="closeRefreshBtn">새로고침</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="sheetSyncSettingsBtn">⚙️ 시트 연동 설정</button>
+              <button type="button" class="btn btn-primary btn-sm" id="closeCreateBtn">＋ 월 마감 스냅샷</button>
+            </div>
+          </header>
+          <div class="mc-monthbar">
+            <span class="mc-month-label" id="closeMonthLabel"></span>
+            <span class="mc-month-hint" id="closeMonthHint"></span>
+          </div>
+          <div class="mc-stats" id="closeStats" aria-label="월 마감 통계"></div>
+          <div class="table-wrap" id="closeTableWrap" tabindex="0" aria-label="월 마감 스냅샷 표 (옆으로 넘겨 전체 열 보기)">
+            <table class="sheet-table mc-table">
+              <thead>
+                <tr>
+                  <th scope="col">거래처 · 기기</th>
+                  <th scope="col">기준일</th>
+                  <th scope="col" class="num">흑백<span>전월 → 당월 / 사용</span></th>
+                  <th scope="col" class="num">컬러<span>전월 → 당월 / 사용</span></th>
+                  <th scope="col" class="num">초과요금</th>
+                  <th scope="col" class="num">청구합계</th>
+                  <th scope="col">청구 상태</th>
+                  <th scope="col">시트 전송</th>
+                  <th scope="col">관리</th>
+                </tr>
+              </thead>
+              <tbody id="closeBody"></tbody>
+            </table>
+            <p class="table-empty" id="closeEmpty" hidden>이 달의 월 마감 스냅샷이 없습니다. <b>＋ 월 마감 스냅샷</b>으로 그 달 마감을 저장해 보세요.</p>
+          </div>
+          <div class="mc-cards" id="closeCards"></div>
+          <p class="sheet-note" id="closeNote"></p>
         </section>
       </div>
     </section>

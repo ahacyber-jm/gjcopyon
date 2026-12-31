@@ -1303,3 +1303,116 @@ svg{width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; s
 @media (max-width:520px){
   .tv-name-line,.mc-name-line{flex-wrap:wrap}
 }
+
+/* =========================================================
+   월 마감 · 시트 연동 · 수집 로그 삭제 (마이그레이션 004)
+   ========================================================= */
+.mc-board{background:var(--card); border:1px solid var(--line); border-radius:var(--r-lg); padding:16px 18px 14px; box-shadow:var(--shadow-sm)}
+.mc-monthbar{display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-top:12px}
+.mc-month-label{font-size:13.5px; font-weight:800; color:var(--navy-900)}
+.mc-month-hint{font-size:11px; color:var(--muted-2)}
+.mc-stats{display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; margin-top:10px}
+.mc-stats .ms-kpi{margin:0}
+.mc-ratio{display:flex; height:6px; border-radius:99px; overflow:hidden; background:#E8EEF7; margin-top:6px}
+.mc-ratio-bw{display:block; background:var(--navy); height:100%}
+.mc-ratio-color{display:block; background:var(--gold); height:100%}
+.mc-board .table-wrap{margin-top:10px; border:1px solid var(--line); border-radius:12px}
+.mc-table{min-width:1080px; table-layout:auto}
+.mc-table th:nth-child(n){width:auto}
+.mc-table th:first-child, .mc-table td:first-child{position:static; padding-left:12px}
+.mc-table thead th{position:static}
+.mc-table tbody td{vertical-align:top}
+.mc-table tbody tr:hover td{background:#F8FAFE}
+.mc-flow{font-weight:700; color:var(--ink); font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums}
+.mc-status-sel{height:32px; border:1.5px solid var(--line-strong); border-radius:8px; background:#fff; padding:0 8px; font-size:12px; font-weight:700; color:var(--ink-2)}
+.mc-status-sel:focus{outline:none; border-color:var(--navy); box-shadow:0 0 0 3px rgba(18,48,107,.08)}
+.mc-table .mc-actions{justify-content:flex-start}
+.mc-cards{display:none}
+.mc-card{border-bottom:1px solid #EDF1F7; padding:12px}
+.mc-card:last-child{border-bottom:0}
+.mc-card-top{display:flex; justify-content:space-between; align-items:flex-start; gap:8px}
+.mc-card-title b{font-size:13px; color:var(--ink)}
+.mc-card-title span{display:block; font-size:10.5px; color:var(--muted-2)}
+.mc-card-grid{display:grid; grid-template-columns:1fr 1fr; gap:4px 10px; font-size:11.5px; color:var(--muted); margin-top:5px}
+.mc-card-grid b{color:var(--ink); font-variant-numeric:tabular-nums}
+.mc-card-row{display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-top:8px}
+.mc-card-row .mc-actions{justify-content:flex-end}
+.mc-card-push{margin-top:6px}
+.mc-board #closeNote{margin-top:10px}
+.mc-hint{font-size:11px; color:var(--muted); line-height:1.55}
+.mc-preview{border:1px solid var(--line); border-radius:12px; background:#FBFCFE; padding:12px; display:flex; flex-direction:column; gap:9px}
+.mc-warn-list{margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:4px}
+.mc-warn-list li{font-size:11.5px; font-weight:700; line-height:1.5; border-radius:8px; padding:6px 9px}
+.mc-warn-list li.is-warn{background:var(--warn-bg); border:1px solid #F0D9A8; color:var(--warn)}
+.mc-warn-list li.is-info{background:var(--navy-50); border:1px solid #D6E1F4; color:var(--navy)}
+.mc-existing{margin:0; font-size:11.5px; font-weight:700; color:var(--warn); background:var(--warn-bg); border:1px solid #F0D9A8; border-radius:8px; padding:7px 9px; line-height:1.5}
+.mc-cand-head{display:flex; align-items:center; gap:6px; font-size:12px; color:var(--navy-900)}
+.mc-cands{display:grid; grid-template-columns:repeat(auto-fill,minmax(148px,1fr)); gap:6px}
+.mc-cand{display:flex; flex-direction:column; gap:1px; text-align:left; border:1.5px solid var(--line-strong); background:#fff; border-radius:10px; padding:7px 9px; cursor:pointer}
+.mc-cand b{font-size:12px; color:var(--ink); font-variant-numeric:tabular-nums}
+.mc-cand span{font-size:11px; color:var(--ink-2); font-variant-numeric:tabular-nums}
+.mc-cand small{font-size:10px; color:var(--muted-2)}
+.mc-cand:hover{border-color:#B9C6DA}
+.mc-cand.is-on{border-color:var(--navy); background:var(--navy-50); box-shadow:0 0 0 2px rgba(18,48,107,.08)}
+.mc-edit-grid{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px}
+.mc-calc{display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; border-top:1px dashed var(--line); padding-top:9px; font-size:12px; color:var(--muted)}
+.mc-calc b{font-size:13px; color:var(--navy-900); font-variant-numeric:tabular-nums}
+.mc-calc small{font-size:10.5px; color:var(--muted-2)}
+.mc-calc-empty{font-size:11.5px; color:var(--muted-2)}
+.modal.is-wide{width:min(920px,100%)}
+.ss-sec{display:flex; flex-direction:column; gap:10px; padding-bottom:14px; border-bottom:1px solid var(--line)}
+.ss-sec:last-child{border-bottom:0; padding-bottom:0}
+.ss-sec h4{margin:0; font-size:13.5px; color:var(--navy-900); letter-spacing:-.02em}
+.ss-sec-head{display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap}
+.ss-actions{display:flex; justify-content:flex-end; gap:6px; flex-wrap:wrap}
+.ss-check{display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ink-2); font-weight:600; cursor:pointer}
+.ss-check input{width:16px; height:16px; accent-color:var(--navy)}
+.ss-on,.ss-off{display:inline-block; margin-left:5px; padding:1px 7px; border-radius:99px; font-size:10px; font-weight:800}
+.ss-on{background:var(--ok-bg); color:var(--ok)}
+.ss-off{background:#EEF2F9; color:var(--muted)}
+.ss-table-wrap{border:1px solid var(--line); border-radius:10px; margin-top:2px}
+.ss-table{min-width:760px; table-layout:auto}
+.ss-table th:nth-child(n){width:auto}
+.ss-table th:first-child, .ss-table td:first-child{position:static; padding-left:10px}
+.ss-table thead th{position:static; font-size:11px}
+.ss-table tbody td{font-size:12px; vertical-align:top; padding-top:8px; padding-bottom:8px}
+.ss-table .mc-actions{justify-content:flex-start}
+.ss-empty{font-size:12px; color:var(--muted); background:#FBFCFE; border:1px dashed var(--line-strong); border-radius:10px; padding:12px; text-align:center}
+.mc-col-row{grid-template-columns:repeat(4,minmax(0,1fr))}
+.log-del-btn{height:28px; padding:0 9px; font-size:11.5px; border-radius:7px}
+.logs-purge{display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-left:auto}
+.logs-purge-label{font-size:11.5px; font-weight:700; color:var(--muted)}
+.logs-purge input{width:66px; height:32px; border:1.5px solid var(--line-strong); border-radius:8px; padding:0 7px; font:inherit; font-size:12.5px; font-weight:700; text-align:right; color:var(--ink); background:#fff}
+.logs-purge-unit{font-size:11.5px; color:var(--muted)}
+.logs-purge-note{margin:8px 0 0; font-size:11px; color:var(--muted); line-height:1.5}
+.logs-purge-note.is-warn{color:var(--warn); font-weight:700}
+.logs-purge-note b{color:var(--navy-900)}
+@media (max-width:1080px){
+  .mc-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mc-edit-grid,.mc-col-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:760px){
+  .mc-board{padding:13px 12px 12px; border-radius:14px}
+  .mc-table{min-width:0}
+  #closeTableWrap{display:none}
+  .mc-cards{display:block; margin-top:10px; border:1px solid var(--line); border-radius:12px; background:#fff}
+  .mc-board .meter-head-actions{width:100%}
+  .mc-board .meter-head-actions .btn{flex:1 1 auto; justify-content:center}
+  .cviews .cview{flex:1 1 calc(33.33% - 4px); padding:7px 4px; font-size:11px; gap:3px; white-space:normal; line-height:1.25}
+  .logs-purge{margin-left:0; width:100%}
+  .logs-purge .btn{flex:1 1 auto; justify-content:center}
+  .logs-purge input{flex:0 0 70px}
+  .mc-cands{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mc-col-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .modal.is-wide{width:min(560px,100%)}
+}
+@media (max-width:420px){
+  .mc-edit-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mc-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+@media (max-width:560px){
+  .modal-foot{flex-wrap:wrap; gap:6px}
+  .modal-foot .btn{flex:1 1 calc(50% - 4px); min-width:0; padding:0 8px; justify-content:center}
+  .modal-foot .m-note{flex:1 1 100%; margin-right:0}
+}
