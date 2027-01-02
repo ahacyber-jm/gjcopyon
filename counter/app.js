@@ -2512,8 +2512,29 @@
       renderSheetSyncModal();
     }).catch(function (err) { toast('시트 연동 설정을 불러오지 못했습니다: ' + err.message); });
   }
+/* ==== SHEET SYNC UPGRADE v2 UI ==== */
   function mappingColsText(m) {
     return [m.date_col, m.bw_col, m.color_col, m.total_col].filter(Boolean).join(' / ');
+  }
+  function mappingRowModeText(m) {
+    var base = m.row_mode === 'match_nearest_date' ? '같은 달 날짜 행 갱신' : '맨 아래 새 줄 추가';
+    if (m.skip_request_rows) base += ' · 요청 줄 건너뜀' + (m.request_keyword ? ' (' + m.request_keyword + ')' : '');
+    return base;
+  }
+  function mappingExtrasText(m) {
+    var parts = [];
+    var toner = [];
+    if (m.toner_k_col) toner.push('K ' + m.toner_k_col);
+    if (m.toner_y_col) toner.push('Y ' + m.toner_y_col);
+    if (m.toner_m_col) toner.push('M ' + m.toner_m_col);
+    if (m.toner_c_col) toner.push('C ' + m.toner_c_col);
+    if (toner.length) parts.push('토너잔량 ' + toner.join(' · '));
+    var usage = [];
+    if (m.usage_bw_col) usage.push('흑백 ' + m.usage_bw_col);
+    if (m.usage_color_col) usage.push('컬러 ' + m.usage_color_col);
+    if (usage.length) parts.push('1달사용 수식 ' + usage.join(' · ') + (m.data_start_row ? ' · 시작 ' + m.data_start_row + '행' : ''));
+    parts.push(mappingRowModeText(m) + (m.type_col ? ' · 구분 ' + m.type_col : ''));
+    return parts.join(' · ');
   }
   function renderSheetSyncModal() {
     if (sheetModalState.mode === 'edit') { renderMappingEditModal(); return; }
@@ -2525,7 +2546,8 @@
           '<span class="log-sub">' + esc([m.dev_serial, m.dev_model].filter(Boolean).join(' · ') || '기본(기기 없음)') + '</span></td>' +
         '<td><b>' + esc(m.tab_name) + '</b><span class="log-sub">' + esc(m.spreadsheet_id || '기본 스프레드시트') + '</span></td>' +
         '<td>' + (m.billing_day ? m.billing_day + '일' : '–') + '</td>' +
-        '<td>' + esc(mappingColsText(m)) + '<span class="log-sub">헤더 ' + esc(String(m.header_row)) + '행' + (m.month_format ? ' · ' + esc(m.month_format) : '') + '</span></td>' +
+        '<td>' + esc(mappingColsText(m)) + '<span class="log-sub">헤더 ' + esc(String(m.header_row)) + '행' + (m.month_format ? ' · ' + esc(m.month_format) : '') + '</span>' +
+          '<span class="log-sub ss-extras">' + esc(mappingExtrasText(m)) + '</span></td>' +
         '<td>' + (m.enabled ? '<span class="log-badge is-ok">사용</span>' : '<span class="log-badge is-delay">꺼짐</span>') + '</td>' +
         '<td><div class="mc-actions"><button type="button" class="btn btn-ghost btn-sm" data-map-edit="' + esc(m.id) + '">수정</button>' +
           '<button type="button" class="btn btn-danger-ghost btn-sm" data-map-del="' + esc(m.id) + '">삭제</button></div></td>' +
@@ -2556,7 +2578,7 @@
       '</section>' +
       '<section class="ss-sec"><div class="ss-sec-head"><h4>거래처 · 기기별 시트 매핑</h4><button type="button" class="btn btn-ghost btn-sm" id="mapAddBtn">＋ 매핑 추가</button></div>' +
         (maps.length
-          ? '<div class="table-wrap ss-table-wrap"><table class="sheet-table ss-table"><thead><tr><th>거래처 · 기기</th><th>탭</th><th>기준일</th><th>열 (날짜/흑백/컬러/합계)</th><th>사용</th><th>관리</th></tr></thead><tbody>' + mapRows + '</tbody></table></div>'
+          ? '<div class="table-wrap ss-table-wrap"><table class="sheet-table ss-table"><thead><tr><th>거래처 · 기기</th><th>탭</th><th>기준일</th><th>열 · 기록 방식</th><th>사용</th><th>관리</th></tr></thead><tbody>' + mapRows + '</tbody></table></div>'
           : '<p class="ss-empty">아직 등록된 시트 매핑이 없습니다. <b>＋ 매핑 추가</b>로 거래처·기기의 탭 이름과 열 문자를 지정해 주세요.</p>') +
         '<p class="mc-hint">탭 이름·열 문자·정산 기준일은 모두 여기서 저장한 값만 사용합니다(코드에 고정된 값 없음).</p>' +
       '</section>';
@@ -2627,29 +2649,71 @@
   function renderMappingEditModal() {
     var m = sheetModalState.editing || {};
     var clientId = m.client_id || (state.clients.length ? state.clients[0].id : '');
+    var rowMode = m.row_mode === 'match_nearest_date' ? 'match_nearest_date' : 'append_always';
+    var skipReq = m.id ? !!m.skip_request_rows : false;
+    var reqKw = m.id ? (m.request_keyword === undefined || m.request_keyword === null ? '요청' : m.request_keyword) : '';
     var body =
-      '<div class="mrow">' +
-        '<div class="mfield"><label for="mpClient">거래처 <em>*</em></label><select id="mpClient">' + closeClientOptions() + '</select></div>' +
-        '<div class="mfield"><label for="mpDevice">기기</label><select id="mpDevice">' + closeDeviceOptions(clientId) + '</select></div>' +
-      '</div>' +
-      '<div class="mrow">' +
-        '<div class="mfield"><label for="mpTab">시트 탭 이름 <em>*</em></label><input id="mpTab" type="text" maxlength="100" placeholder="예: 거래처 탭 이름" value="' + esc(m.tab_name || '') + '"></div>' +
-        '<div class="mfield"><label for="mpSheet">스프레드시트 ID (선택)</label><input id="mpSheet" type="text" maxlength="120" autocomplete="off" spellcheck="false" placeholder="비우면 기본 스프레드시트 ID 사용" value="' + esc(m.spreadsheet_id || '') + '"></div>' +
-      '</div>' +
-      '<div class="mrow mc-col-row">' +
-        '<div class="mfield"><label for="mpDateCol">날짜 열 <em>*</em></label><input id="mpDateCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="예: B" value="' + esc(m.date_col || '') + '"></div>' +
-        '<div class="mfield"><label for="mpBwCol">흑백 카운터 열 <em>*</em></label><input id="mpBwCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="예: J" value="' + esc(m.bw_col || '') + '"></div>' +
-        '<div class="mfield"><label for="mpColorCol">컬러 카운터 열 <em>*</em></label><input id="mpColorCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="예: K" value="' + esc(m.color_col || '') + '"></div>' +
-        '<div class="mfield"><label for="mpTotalCol">합계 열 (선택)</label><input id="mpTotalCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="비워도 됨" value="' + esc(m.total_col || '') + '"></div>' +
-      '</div>' +
-      '<div class="mrow">' +
-        '<div class="mfield"><label for="mpHeaderRow">헤더 행 <em>*</em></label><input id="mpHeaderRow" type="number" min="1" max="200" step="1" inputmode="numeric" value="' + esc(m.header_row || 5) + '"></div>' +
-        '<div class="mfield"><label for="mpDay">정산 기준일 (선택)</label><input id="mpDay" type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="1~31" value="' + esc(m.billing_day === null || m.billing_day === undefined ? '' : m.billing_day) + '"></div>' +
-        '<div class="mfield"><label for="mpFormat">새 행 날짜 표기 형식 (선택)</label><input id="mpFormat" type="text" maxlength="60" placeholder="예: YY. MM. DD (ddd)" value="' + esc(m.month_format || '') + '"></div>' +
-      '</div>' +
-      '<label class="ss-check"><input id="mpEnabled" type="checkbox"' + (m.enabled === false ? '' : ' checked') + '> 이 매핑 사용 (자동 모드·전송 대상에 포함)</label>' +
-      '<p class="mc-hint">열 문자는 A~ZZZ (예: B, J, AG). 표기 형식 토큰: YYYY·YY(연도), MM·M(월), DD·D(일), ddd(요일: 월·화…). 비우면 실제 날짜 값으로 기록합니다. 같은 달 행이 없으면 표의 마지막 행 다음에 새 행을 만들고 이 형식으로 날짜를 적습니다.</p>' +
-      '<p class="m-error" id="mpErr"></p>';
+      '<section class="ss-sec">' +
+        '<h4>거래처 · 탭</h4>' +
+        '<div class="mrow">' +
+          '<div class="mfield"><label for="mpClient">거래처 <em>*</em></label><select id="mpClient">' + closeClientOptions() + '</select></div>' +
+          '<div class="mfield"><label for="mpDevice">기기</label><select id="mpDevice">' + closeDeviceOptions(clientId) + '</select></div>' +
+        '</div>' +
+        '<div class="mrow">' +
+          '<div class="mfield"><label for="mpTab">시트 탭 이름 <em>*</em></label><input id="mpTab" type="text" maxlength="100" placeholder="거래처 탭 이름" value="' + esc(m.tab_name || '') + '"></div>' +
+          '<div class="mfield"><label for="mpSheet">스프레드시트 ID (선택)</label><input id="mpSheet" type="text" maxlength="120" autocomplete="off" spellcheck="false" placeholder="비우면 기본 스프레드시트 ID 사용" value="' + esc(m.spreadsheet_id || '') + '"></div>' +
+        '</div>' +
+      '</section>' +
+      '<section class="ss-sec">' +
+        '<h4>카운터 · 토너잔량 열</h4>' +
+        '<div class="mrow mc-col-row">' +
+          '<div class="mfield"><label for="mpDateCol">날짜 열 <em>*</em></label><input id="mpDateCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="열 문자" value="' + esc(m.date_col || '') + '"></div>' +
+          '<div class="mfield"><label for="mpBwCol">흑백 카운터 열 <em>*</em></label><input id="mpBwCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="열 문자" value="' + esc(m.bw_col || '') + '"></div>' +
+          '<div class="mfield"><label for="mpColorCol">컬러 카운터 열 <em>*</em></label><input id="mpColorCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="열 문자" value="' + esc(m.color_col || '') + '"></div>' +
+          '<div class="mfield"><label for="mpTotalCol">합계 열 (선택)</label><input id="mpTotalCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="비워도 됨" value="' + esc(m.total_col || '') + '"></div>' +
+        '</div>' +
+        '<div class="mrow mc-col-row">' +
+          '<div class="mfield"><label for="mpTonerK">토너잔량 K 열 (선택)</label><input id="mpTonerK" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="비워도 됨" value="' + esc(m.toner_k_col || '') + '"></div>' +
+          '<div class="mfield"><label for="mpTonerY">토너잔량 Y 열 (선택)</label><input id="mpTonerY" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="비워도 됨" value="' + esc(m.toner_y_col || '') + '"></div>' +
+          '<div class="mfield"><label for="mpTonerM">토너잔량 M 열 (선택)</label><input id="mpTonerM" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="비워도 됨" value="' + esc(m.toner_m_col || '') + '"></div>' +
+          '<div class="mfield"><label for="mpTonerC">토너잔량 C 열 (선택)</label><input id="mpTonerC" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="비워도 됨" value="' + esc(m.toner_c_col || '') + '"></div>' +
+        '</div>' +
+        '<p class="mc-hint">카운터 열에는 누적 카운터를, 토너잔량 열에는 K·Y·M·C 잔량 %를 기록합니다. 시트에 합계 수식이 있으면 합계 열은 비워 두세요(수식 보존). 토너 열을 비우거나 그 시점 잔량이 없으면 그 칸은 건드리지 않습니다.</p>' +
+      '</section>' +
+      '<section class="ss-sec">' +
+        '<h4>1달사용 자동 참조 수식</h4>' +
+        '<div class="mrow mc-3-row">' +
+          '<div class="mfield"><label for="mpUsageBw">흑백 사용량 수식 열 (선택)</label><input id="mpUsageBw" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="비워도 됨" value="' + esc(m.usage_bw_col || '') + '"></div>' +
+          '<div class="mfield"><label for="mpUsageColor">컬러 사용량 수식 열 (선택)</label><input id="mpUsageColor" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="비워도 됨" value="' + esc(m.usage_color_col || '') + '"></div>' +
+          '<div class="mfield"><label for="mpDataStart">데이터 시작 행 (선택)</label><input id="mpDataStart" type="number" min="1" max="10000" step="1" inputmode="numeric" placeholder="비우면 헤더 행 + 1" value="' + esc(m.data_start_row ? m.data_start_row : '') + '"></div>' +
+        '</div>' +
+        '<p class="mc-hint">이 열에 <b>직전 숫자 행을 자동으로 찾아 빼는 수식(IFERROR 포함)</b>을 기록합니다. 중간에 요청 줄이 몇 줄 끼어 바로 위 칸이 비어 있어도 그 위의 가장 가까운 숫자 행을 참조해 계산이 튀지 않습니다. 비우면 수식을 넣지 않습니다.</p>' +
+      '</section>' +
+      '<section class="ss-sec">' +
+        '<h4>행 선택 · 요청 줄 보호</h4>' +
+        '<div class="mrow">' +
+          '<div class="mfield"><label for="mpRowMode">행 선택 모드</label><select id="mpRowMode">' +
+            '<option value="append_always"' + (rowMode === 'append_always' ? ' selected' : '') + '>맨 아래 새 줄 추가 (안전 · 기존 줄을 덮어쓰지 않음)</option>' +
+            '<option value="match_nearest_date"' + (rowMode === 'match_nearest_date' ? ' selected' : '') + '>같은 달 날짜 행 갱신 (요청 줄은 건너뜀)</option>' +
+          '</select><span class="hint">맨 아래 새 줄 추가: 내용이 있는 마지막 줄 다음에 새 행을 만듭니다. 같은 기준일을 다시 보내면 맨 아래의 같은 날짜 행만 갱신합니다.</span></div>' +
+          '<div class="mfield"><label for="mpTypeCol">구분 열 (선택)</label><input id="mpTypeCol" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="요청·정기 등이 적힌 열" value="' + esc(m.type_col || '') + '"><span class="hint">요청 줄 건너뛰기를 쓰려면 구분 열과 요청 키워드가 필요합니다.</span></div>' +
+        '</div>' +
+        '<div class="mrow">' +
+          '<div class="mfield"><label for="mpReqKeyword">요청 키워드</label><input id="mpReqKeyword" type="text" maxlength="30" placeholder="요청" value="' + esc(reqKw) + '"><span class="hint">구분 열 값에 이 말이 있으면 요청 줄로 보고 건드리지 않습니다.</span></div>' +
+          '<div class="mfield"><label>요청 줄 건너뛰기</label><label class="ss-check"><input id="mpSkipReq" type="checkbox"' + (skipReq ? ' checked' : '') + '> 구분 열에 요청 키워드가 있는 행은 건너뛰기</label></div>' +
+        '</div>' +
+      '</section>' +
+      '<section class="ss-sec">' +
+        '<h4>헤더 · 날짜 표기</h4>' +
+        '<div class="mrow mc-3-row">' +
+          '<div class="mfield"><label for="mpHeaderRow">헤더 행 <em>*</em></label><input id="mpHeaderRow" type="number" min="1" max="200" step="1" inputmode="numeric" value="' + esc(m.header_row || 5) + '"></div>' +
+          '<div class="mfield"><label for="mpDay">정산 기준일 (선택)</label><input id="mpDay" type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="1~31" value="' + esc(m.billing_day === null || m.billing_day === undefined ? '' : m.billing_day) + '"></div>' +
+          '<div class="mfield"><label for="mpFormat">새 행 날짜 표기 형식 (선택)</label><input id="mpFormat" type="text" maxlength="60" placeholder="비우면 실제 날짜 값" value="' + esc(m.month_format || '') + '"></div>' +
+        '</div>' +
+        '<label class="ss-check"><input id="mpEnabled" type="checkbox"' + (m.enabled === false ? '' : ' checked') + '> 이 매핑 사용 (자동 모드·전송 대상에 포함)</label>' +
+        '<p class="mc-hint">열 문자는 A~ZZZ. 표기 형식 토큰: YYYY·YY(연도), MM·M(월), DD·D(일), ddd(요일: 월·화…). 같은 달 행이 없거나 새 줄을 추가할 때 이 형식으로 날짜를 적습니다.</p>' +
+        '<p class="m-error" id="mpErr"></p>' +
+      '</section>';
     openModal({
       title: m && m.id ? '시트 매핑 수정' : '시트 매핑 추가',
       wide: true,
@@ -2670,6 +2734,12 @@
           }
         }
         cs.addEventListener('change', function () { ds.innerHTML = closeDeviceOptions(cs.value); });
+        var rmSel = $('#mpRowMode'), skipEl = $('#mpSkipReq');
+        if (rmSel && skipEl) {
+          rmSel.addEventListener('change', function () {
+            if (rmSel.value === 'match_nearest_date') skipEl.checked = true;
+          });
+        }
         $('#mpBackBtn').addEventListener('click', function () {
           sheetModalState.mode = 'main'; sheetModalState.editing = null; renderSheetSyncModal();
         });
@@ -2687,18 +2757,37 @@
             bw_col: $('#mpBwCol').value.trim().toUpperCase(),
             color_col: $('#mpColorCol').value.trim().toUpperCase(),
             total_col: $('#mpTotalCol').value.trim().toUpperCase(),
+            toner_k_col: $('#mpTonerK').value.trim().toUpperCase(),
+            toner_y_col: $('#mpTonerY').value.trim().toUpperCase(),
+            toner_m_col: $('#mpTonerM').value.trim().toUpperCase(),
+            toner_c_col: $('#mpTonerC').value.trim().toUpperCase(),
+            usage_bw_col: $('#mpUsageBw').value.trim().toUpperCase(),
+            usage_color_col: $('#mpUsageColor').value.trim().toUpperCase(),
+            data_start_row: $('#mpDataStart').value === '' ? 0 : Number($('#mpDataStart').value),
+            row_mode: $('#mpRowMode').value,
+            type_col: $('#mpTypeCol').value.trim().toUpperCase(),
+            skip_request_rows: !!$('#mpSkipReq').checked,
+            request_keyword: $('#mpReqKeyword').value.trim(),
             header_row: Number($('#mpHeaderRow').value),
             month_format: $('#mpFormat').value.trim(),
             enabled: !!$('#mpEnabled').checked
           };
           if (m && m.id) payload.id = m.id;
           var colRe = /^[A-Z]{1,3}$/;
+          var optCols = [['합계 열', payload.total_col], ['토너잔량 K 열', payload.toner_k_col], ['토너잔량 Y 열', payload.toner_y_col], ['토너잔량 M 열', payload.toner_m_col], ['토너잔량 C 열', payload.toner_c_col], ['흑백 사용량 수식 열', payload.usage_bw_col], ['컬러 사용량 수식 열', payload.usage_color_col], ['구분 열', payload.type_col]];
           if (!payload.tab_name) { if (errEl) errEl.textContent = '시트 탭 이름을 입력해 주세요.'; return; }
           if (!colRe.test(payload.date_col) || !colRe.test(payload.bw_col) || !colRe.test(payload.color_col)) {
             if (errEl) errEl.textContent = '날짜·흑백·컬러 열은 A~ZZZ 형식의 열 문자로 입력해 주세요.'; return;
           }
-          if (payload.total_col && !colRe.test(payload.total_col)) { if (errEl) errEl.textContent = '합계 열은 A~ZZZ 형식으로 입력해 주세요.'; return; }
+          for (var oc = 0; oc < optCols.length; oc++) {
+            if (optCols[oc][1] && !colRe.test(optCols[oc][1])) { if (errEl) errEl.textContent = optCols[oc][0] + '은(는) A~ZZZ 형식으로 입력해 주세요.'; return; }
+          }
           if (!payload.header_row || payload.header_row < 1) { if (errEl) errEl.textContent = '헤더 행은 1 이상의 정수여야 합니다.'; return; }
+          if (payload.data_start_row && (!isFinite(payload.data_start_row) || Math.floor(payload.data_start_row) !== payload.data_start_row || payload.data_start_row <= payload.header_row)) {
+            if (errEl) errEl.textContent = '데이터 시작 행은 헤더 행(' + payload.header_row + ')보다 아래 줄의 정수여야 합니다.'; return;
+          }
+          if (payload.skip_request_rows && !payload.type_col) { if (errEl) errEl.textContent = '요청 줄 건너뛰기를 쓰려면 구분 열을 입력해 주세요. (건너뛰기를 끄면 구분 열 없이 저장됩니다)'; return; }
+          if (payload.skip_request_rows && !payload.request_keyword) { if (errEl) errEl.textContent = '요청 줄 건너뛰기를 쓰려면 요청 키워드를 입력해 주세요.'; return; }
           btn.disabled = true; btn.textContent = '저장 중…';
           api('PUT', '/api/sheet-sync/mappings', { json: payload }).then(function () {
             toast('시트 매핑을 저장했습니다');
